@@ -55,11 +55,20 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          # GITHUB_TOKEN cannot bypass repository Rulesets on personal accounts;
+          # push using a fine-grained PAT stored in EDGE_EVER_SYNC_TOKEN instead.
+          token: ${{ secrets.EDGE_EVER_SYNC_TOKEN || github.token }}
 
       - name: Require a GitHub Fork
+        env:
+          SYNC_TOKEN: ${{ secrets.EDGE_EVER_SYNC_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
+          if [ -z "${SYNC_TOKEN}" ]; then
+            echo "::error title=Missing EDGE_EVER_SYNC_TOKEN secret::Personal-account Rulesets cannot exempt github-actions[bot]. Add a fine-grained PAT (Contents: Read and write on this repository only) as secret EDGE_EVER_SYNC_TOKEN, with your account in the Main Branches bypass list."
+            exit 1
+          fi
           is_fork="$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.fork')"
           if [ "${is_fork}" != "true" ]; then
             echo "This deployment repository must be a GitHub Fork of ${UPSTREAM_REPOSITORY}." >&2
