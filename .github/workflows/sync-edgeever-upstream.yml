@@ -38,6 +38,10 @@ jobs:
       # Scheduled checks remain no-op when the Fork is already aligned.
       FORCE_REDEPLOY: ${{ github.event_name == 'workflow_dispatch' }}
       PRESERVE_FORK_CHANGES: ${{ vars.EDGE_EVER_PRESERVE_FORK_CHANGES || 'false' }}
+      # Cooling-off period: upstream releases roughly once a day and hotfixes
+      # often land within the first 24-48 hours. Only update to a target whose
+      # release (or commit, on the edge channel) is at least this many hours old.
+      MIN_RELEASE_AGE_HOURS: "48"
 
     steps:
       - name: Checkout deployed repository
@@ -67,16 +71,35 @@ jobs:
 
           case "${UPDATE_CHANNEL}" in
             stable)
-              target_ref="$(gh api "repos/${UPSTREAM_REPOSITORY}/releases/latest" --jq '.tag_name')"
+              release_json="$(gh api "repos/${UPSTREAM_REPOSITORY}/releases/latest")"
+              target_ref="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])' <<<"${release_json}")"
+              published_at="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["published_at"])' <<<"${release_json}")"
+              target_epoch="$(python3 -c 'from datetime import datetime,sys; print(int(datetime.fromisoformat(sys.argv[1].replace("Z","+00:00")).timestamp()))' "${published_at}")"
+              target_time_label="release published at ${published_at}"
               ;;
             edge)
               target_ref="upstream/main"
+              target_commit="$(git rev-parse "${target_ref}^{commit}")"
+              target_epoch="$(git log -1 --format=%ct "${target_commit}")"
+              target_time_label="commit committed at $(date -u -d "@${target_epoch}" +%Y-%m-%dT%H:%M:%SZ)"
               ;;
             *)
               echo "Unsupported update channel: ${UPDATE_CHANNEL}" >&2
               exit 1
               ;;
           esac
+
+          now_epoch="$(date +%s)"
+          min_age_seconds=$(( MIN_RELEASE_AGE_HOURS * 3600 ))
+          age_seconds=$(( now_epoch - target_epoch ))
+          age_hours=$(( age_seconds / 3600 ))
+          if [ "${age_seconds}" -lt "${min_age_seconds}" ]; then
+            remaining_seconds=$(( min_age_seconds - age_seconds ))
+            remaining_hours=$(( (remaining_seconds + 3599) / 3600 ))
+            echo "::error title=Release cooling-off period / 版本冷却期未过::Target ${target_ref} (${target_time_label}) is only ${age_hours}h old. Minimum age is ${MIN_RELEASE_AGE_HOURS}h; retry in about ${remaining_hours}h. / 目标版本发布时间未满 ${MIN_RELEASE_AGE_HOURS} 小时，请约 ${remaining_hours} 小时后再试。"
+            exit 1
+          fi
+          echo "Cooling-off check passed: target ${target_ref} (${target_time_label}) is ${age_hours}h old (minimum ${MIN_RELEASE_AGE_HOURS}h)."
 
           target_commit="$(git rev-parse "${target_ref}^{commit}")"
           head_commit="$(git rev-parse HEAD)"
