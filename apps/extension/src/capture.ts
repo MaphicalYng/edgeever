@@ -1,8 +1,12 @@
+import { includeShadowCode } from "./shadow-code";
+import { isFeishuDocument } from "./feishu-document-url";
+import { readFeishuDocument } from "./feishu-clip";
 import { selectionTextMarkdown } from "./selection-clip";
 import { articlePlatform, substackPaywall } from "./article-platform";
 import { platformHtmlMarkdown, type PublishedTime } from "./platform-clip";
 import { Readability } from "@mozilla/readability";
 import { createDocument } from "@mixmark-io/domino";
+import { discourseContent } from "./discourse-content";
 import { mediumContent } from "./medium-content";
 import { substackContent } from "./substack-content";
 
@@ -25,7 +29,7 @@ type CapturedPage = {
   markdown: string;
   plainText?: string;
   kind?: "page" | "selection";
-  platform?: "medium" | "substack";
+  platform?: "medium" | "substack" | "discourse";
   author?: string;
   publishedAt?: PublishedTime;
 };
@@ -72,13 +76,12 @@ const prepareDocumentForExtraction = () => {
   const clone = candidate
     ? document.implementation.createHTMLDocument(document.title)
     : (document.cloneNode(true) as Document);
-  if (candidate) {
-    clone.body.appendChild(candidate.cloneNode(true));
-  }
+  const copy = candidate ? clone.body.appendChild(clone.importNode(candidate, true)) : clone.body;
+  const serializer = includeShadowCode(candidate ?? document.body, copy);
   clone
     .querySelectorAll("script, style, noscript, template, iframe, object, embed, canvas, svg, video, audio, source, link, meta")
     .forEach((element) => element.remove());
-  return clone;
+  return { clone, serializer };
 };
 
 const textFallback = () => {
@@ -94,6 +97,11 @@ const capturePage = (): CaptureReply => {
   const platform = !selectionHtml ? articlePlatform(document,location.href) : null;
   if (platform) {
     readingAdaptedArticle = true;
+    if (platform === "Discourse") {
+      const topic = discourseContent(document, location.href, t("discourseLoadedPosts"));
+      if (!topic) return { error: "unreadable" };
+      return { ...topic, url: location.href, kind: "page", platform: "discourse" };
+    }
     if(platform === "Substack" && substackPaywall(document)) return {error:"restricted"};
     const adapted = platform === "Medium" ? mediumContent(document,location.href) : substackContent(document,location.href);
     const markdown = adapted ? platformHtmlMarkdown(adapted.body,location.href) : "";
@@ -104,8 +112,9 @@ const capturePage = (): CaptureReply => {
   let sourceHtml = selectionHtml;
 
   if (!sourceHtml) {
-    const documentClone = prepareDocumentForExtraction();
-    article = new Readability(documentClone, {
+    const { clone, serializer } = prepareDocumentForExtraction();
+    article = new Readability(clone, {
+      serializer,
       charThreshold: 80,
       keepClasses: false,
     }).parse();
@@ -126,7 +135,16 @@ const sendCapturedPage = (page: CaptureReply) => {
 };
 
 try {
-  sendCapturedPage(selectionOnly ? captureSelection() : capturePage());
+  if (!selectionOnly && isFeishuDocument(location.href) && !getSelectionHtml()) {
+    const url = location.href;
+    void readFeishuDocument(document, url, t("feishuEmbeddedMedia")).then(markdown => {
+      sendCapturedPage(markdown === null ? capturePage() : markdown
+        ? { title: document.title.trim() || location.hostname, url, markdown, kind: "page" }
+        : { error: "unreadable" });
+    }).catch(() => sendCapturedPage({ error: "unreadable" }));
+  } else {
+    sendCapturedPage(selectionOnly ? captureSelection() : capturePage());
+  }
 } catch {
   // Keep the injected script from failing silently if a page exposes an
   // unusual DOM implementation. The background page will show its timeout

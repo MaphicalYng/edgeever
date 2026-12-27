@@ -1,21 +1,22 @@
-import { parentPort, workerData } from "node:worker_threads";
+import { backupWorkerRuntime } from "./worker-runtime";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { createEdgeEverClient } from "../../../../packages/client/src/index";
-import { createEdgeEverZipStream, parseEdgeEverZip, restoreEdgeEverZip, validateBackupRelationships, type JsonBackupSource } from "../../../../packages/shared/src/backup-archive";
-import type { JsonBackupManifest } from "../../../../packages/shared/src/backup";
+import { createBackupRestoreClient } from "../../../../packages/client/src/backup-restore-client";
+import { createBackupTableReaders, createEdgeEverZipStream, parseEdgeEverZip, restoreEdgeEverZip, validateBackupRelationships, type JsonBackupSource } from "../../../../packages/shared/src/backup-archive";
+import type { BackupState, JsonBackupManifest, JsonBackupRevision } from "../../../../packages/shared/src/backup";
 import type { AuthSession, Notebook, Resource, AiPromptTemplate } from "../../../../packages/shared/src/types";
 import { encryptArchive, decryptArchive } from "./encrypted-archive.mjs";
 
 type Context = { baseUrl: string; accountId: string | null; token: string; locale?: string };
 type Input = { operation: "export" | "import" | "verify"; context: Context; path: string; password?: string; stagingDirectory?: string; previousState?: SourceState; version?: { edgeeverVersion: string; buildId: string } };
-type State = { protocolVersion: number; userId: string | null; workspaceId: string; identity: string; backupRevision: string; counts: Required<JsonBackupManifest["counts"]> };
+type State = BackupState;
 type SourceState = Pick<State, "identity" | "workspaceId" | "backupRevision">;
-const input = workerData as Input;
+const { data, port: parentPort, request: networkFetch } = await backupWorkerRuntime();
+const input = data as Input;
 const abort = new AbortController();
 const signal = abort.signal;
 let confirm: (() => void) | undefined;
@@ -25,8 +26,38 @@ parentPort?.on("message", (message) => {
 });
 const send = (type: string, result: unknown) => parentPort?.postMessage({ type, result });
 const fail = (code: string, message: string, status?: number): never => { throw Object.assign(new Error(message), { code, ...(status === undefined ? {} : { status }) }); };
+const networkCauseCodes = (error: unknown): string[] => {
+  const codes = new Set<string>();
+  const pending = [error];
+  const seen = new Set<unknown>();
+  while (pending.length && seen.size < 16) {
+    const value = pending.shift();
+    if (!value || typeof value !== "object" || seen.has(value)) continue;
+    seen.add(value);
+    const detail = value as { code?: unknown; cause?: unknown; errors?: unknown };
+    // Do not log arbitrary messages, addresses, stacks or request credentials.
+    if (typeof detail.code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(detail.code)) codes.add(detail.code);
+    if (detail.cause) pending.push(detail.cause);
+    if (Array.isArray(detail.errors)) pending.push(...detail.errors.slice(0, 8));
+  }
+  return [...codes].slice(0, 8);
+};
 const fetchWithDiagnostics: typeof fetch = async (url, init) => {
-  const response = await fetch(url, init);
+  const startedAt = Date.now();
+  let response: Response;
+  try {
+    response = await networkFetch(url, init);
+  } catch (error) {
+    if (!signal.aborted) send("request-error", {
+      method: init?.method ?? "GET",
+      path: new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url).pathname,
+      code: "backup_network_failed",
+      message: "Backup network request failed.",
+      causeCodes: networkCauseCodes(error),
+      elapsedMs: Date.now() - startedAt,
+    });
+    throw error;
+  }
   if (!response.ok) {
     const body = await response.clone().json().catch(() => null) as { error?: { code?: unknown; message?: unknown } } | null;
     send("request-error", {
@@ -62,6 +93,9 @@ const readState = async () => {
   }
   return state;
 };
+// A failed pipeline destroys the write stream, which closes the shared fd despite
+// autoClose: false. Ignore that close so the original failure reaches the caller.
+const closeOutput = (handle: import("node:fs/promises").FileHandle) => handle.close().catch((error) => { if (error?.code !== "EBADF") throw error; });
 const digestFactory = () => {
   const hash = createHash("sha256");
   return { update: (chunk: Uint8Array) => { hash.update(chunk); }, digest: () => hash.digest("hex") };
@@ -71,7 +105,7 @@ const runExport = async () => {
   const state = await readState();
   const sourceState: SourceState = { identity: state.identity, workspaceId: state.workspaceId, backupRevision: state.backupRevision };
   if (input.previousState && Object.keys(sourceState).every((key) => sourceState[key as keyof SourceState] === input.previousState![key as keyof SourceState])) return { skipped: true, sourceState };
-  const page = <T>(kind: string, after: string) => request<T>(input.context, `/api/v1/backups/data?${new URLSearchParams({ kind, after, identity: state.identity, revision: state.backupRevision })}`);
+  const page = <T>(kind: string, after: string, options: Record<string, string> = {}) => request<T>(input.context, `/api/v1/backups/data?${new URLSearchParams({ kind, after, ...options, identity: state.identity, revision: state.backupRevision })}`);
   const collect = async <T>(kind: "notebooks" | "prompts") => {
     const values: T[] = [];
     let after = "";
@@ -90,12 +124,14 @@ const runExport = async () => {
     listNotebooks: async () => ({ notebooks: await collect<Notebook>("notebooks") }),
     listPrompts: async () => ({ prompts: await collect<AiPromptTemplate>("prompts") }),
     getPage: async (offset) => {
-      const result = await page<Awaited<ReturnType<JsonBackupSource["getPage"]>> & { nextCursor: string | null }>("memos", cursor);
+      const result = await page<Awaited<ReturnType<JsonBackupSource["getPage"]>> & { nextCursor: string | null }>("memos", cursor, state.tableChunks ? { tableChunks: "1" } : {});
       resourceByUrl.clear();
       for (const resource of result.resources) resourceByUrl.set(resource.url, resource);
       if (result.nextCursor !== null) cursor = result.nextCursor;
-      return { ...result, totalCount: state.counts.memos, nextOffset: result.nextCursor === null ? null : offset + result.memos.length };
+      return { ...result, tableChunks: state.tableChunks, totalCount: state.counts.memos, nextOffset: result.nextCursor === null ? null : offset + result.memos.length };
     },
+    readRevisions: (memoId, after) => page<{ revisions: JsonBackupRevision[]; nextCursor: string | null }>("revisions", after, { memoId }),
+    ...createBackupTableReaders(({ kind, after, ...options }) => page(kind, after, options)),
     getResourceResponse: async (url) => {
       const resource = resourceByUrl.get(url) ?? fail("incompleteResources", "A backup resource is missing from its page.");
       const response = await fetchWithDiagnostics(`${input.context.baseUrl}/api/v1/resources/${encodeURIComponent(resource.id)}/blob`, { signal, headers: { Authorization: `Bearer ${input.context.token}` }, credentials: "omit" });
@@ -136,7 +172,7 @@ const runExport = async () => {
     await output.sync();
     const size = (await output.stat()).size;
     return { manifest, size, sourceState };
-  } finally { await output.close(); }
+  } finally { await closeOutput(output); }
 };
 
 const diskArchive = async (path: string) => {
@@ -175,7 +211,7 @@ const runImport = async () => {
     } else {
       const output = await open(staged, "wx", 0o600);
       try { await pipeline(createReadStream(input.path), createWriteStream(staged, { fd: output.fd, autoClose: false }), { signal }); }
-      finally { await output.close(); }
+      finally { await closeOutput(output); }
     }
     archive = await diskArchive(staged);
     const backup = await parseEdgeEverZip(archive.blob, (percentage) => send("progress", { stage: "checking", completed: percentage, total: 100 }), digestFactory);
@@ -191,7 +227,7 @@ const runImport = async () => {
     await confirmation;
     signal.throwIfAborted();
     await verifyAccount();
-    const client = createEdgeEverClient({
+    const client = createBackupRestoreClient({
       baseUrl: input.context.baseUrl, token: input.context.token,
       fetch: async (url, init) => {
         // The client builds bounded multipart Blobs (8 MiB). Use byte bodies in
@@ -200,8 +236,13 @@ const runImport = async () => {
         return fetchWithDiagnostics(url, { ...init, body, credentials: "omit", signal: AbortSignal.any(init?.signal ? [signal, init.signal] : [signal]) });
       },
     });
+    const cleanupClient = createBackupRestoreClient({
+      baseUrl: input.context.baseUrl, token: input.context.token,
+      fetch: (url, init) => fetchWithDiagnostics(url, { ...init, credentials: "omit", signal: AbortSignal.timeout(5000) }),
+    });
     await restoreEdgeEverZip(backup, {
       restoreNotebooks: client.restoreJsonNotebooks, restoreMemos: client.restoreJsonMemos,
+      tableRestore: { ...client.jsonTableRestore, cancel: cleanupClient.jsonTableRestore.cancel },
       restorePrompts: client.restoreJsonAiPrompts, createResourceRestoreSink: client.createJsonResourceRestoreSink,
     }, (progress) => send("progress", { stage: "restoring", ...progress }));
     return { manifest: backup.manifest };

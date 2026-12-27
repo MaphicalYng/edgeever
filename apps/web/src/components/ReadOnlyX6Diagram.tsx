@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { DiagramImagePreview, type DiagramImage } from "./DiagramImagePreview";
 import { Button } from "./ui/button";
 import { ButtonTooltip } from "./ui/button-tooltip";
 import { Graph } from "@antv/x6";
@@ -12,45 +13,41 @@ import {
   mindMapConnector,
   type DiagramDocument,
 } from "@edgeever/shared";
+import type { SupportedLocale } from "@edgeever/shared/i18n/locales";
 
 Graph.registerConnector(MIND_MAP_CONNECTOR_NAME, mindMapConnector, true);
-
-const diagramTitle = (diagram: DiagramDocument, locale: "zh-CN" | "en-US" | "ja" | "pl" | "ru") => {
-  if (locale === "en-US") {
-    return diagram.kind === "mind-map" ? "Mind map" : diagram.kind === "architecture" ? "Architecture diagram" : "Flowchart";
-  }
-  if (locale === "pl") {
-    return diagram.kind === "mind-map" ? "Mapa myśli" : diagram.kind === "architecture" ? "Diagram architektury" : "Schemat blokowy";
-  }
-  if (locale === "ru") {
-    return diagram.kind === "mind-map" ? "Ментальная карта" : diagram.kind === "architecture" ? "Схема архитектуры" : "Блок-схема";
-  }
-  return diagram.kind === "mind-map" ? "思维导图" : diagram.kind === "architecture" ? "架构图" : "流程图";
-};
 
 export const ReadOnlyX6Diagram = ({
   diagram,
   locale,
   theme,
   controls = false,
+  resourceBasePath,
 }: {
   diagram: DiagramDocument;
-  locale: "zh-CN" | "en-US" | "ja" | "pl" | "ru";
+  locale: SupportedLocale;
   theme: "light" | "dark";
   controls?: boolean;
+  resourceBasePath?: string;
 }) => {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
   const graphRef = useRef<Graph | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const [imagePreview, setImagePreview] = useState<DiagramImage | null>(null);
+  const previewImageLabel = t("editor.previewImage");
   useEffect(() => {
     if (!fullscreen) return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = previous; };
+  }, [fullscreen]);
+  useEffect(() => {
+    if (!fullscreen || imagePreview) return;
     const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setFullscreen(false); };
     window.addEventListener("keydown", escape);
-    return () => { document.body.style.overflow = previous; window.removeEventListener("keydown", escape); };
-  }, [fullscreen]);
+    return () => window.removeEventListener("keydown", escape);
+  }, [fullscreen, imagePreview]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -66,7 +63,16 @@ export const ReadOnlyX6Diagram = ({
         + Number.parseFloat(containerStyle.marginRight || "0");
       return Math.max(1, parent.clientWidth - horizontalPadding - horizontalMargin);
     };
-    const cells = diagramDocumentToX6Cells(diagram, theme);
+    const normalizedResourceBasePath = resourceBasePath?.replace(/\/+$/, "");
+    setImagePreview(null);
+    const resolveResourceUrl = normalizedResourceBasePath
+      ? (resourceId: string) => `${normalizedResourceBasePath}/${encodeURIComponent(resourceId)}/blob`
+      : undefined;
+    const cells = diagramDocumentToX6Cells(diagram, theme, {
+      // An incomplete public share must not fall back to private /api/v1 resources.
+      resolveResourceUrl: resolveResourceUrl ?? (() => ""),
+      previewImageLabel: resolveResourceUrl ? previewImageLabel : undefined,
+    });
     const graph = new Graph({
       container,
       width: measureWidth(),
@@ -95,7 +101,9 @@ export const ReadOnlyX6Diagram = ({
         height: cells.nodes[index].height,
       })),
     };
-    const reader = attachDiagramReader(graph, container, sized, locale, theme === "dark");
+    const reader = attachDiagramReader(graph, container, sized, locale, theme === "dark", resolveResourceUrl
+      ? (id, alt) => setImagePreview({ src: resolveResourceUrl(id), alt })
+      : undefined);
     const fit = () => reader.resize(measureWidth(), Math.max(1, container.clientHeight));
     const frame = window.requestAnimationFrame(fit);
     const observer = new ResizeObserver(fit);
@@ -107,7 +115,7 @@ export const ReadOnlyX6Diagram = ({
       graph.dispose();
       graphRef.current = null;
     };
-  }, [diagram, locale, theme]);
+  }, [diagram, locale, previewImageLabel, resourceBasePath, theme]);
 
   return (
     <section className={`edgeever-x6-document${fullscreen ? " edgeever-x6-fullscreen" : ""}`}>
@@ -143,13 +151,14 @@ export const ReadOnlyX6Diagram = ({
         <ButtonTooltip title={t(fullscreen ? "notebookSite.exitFullscreen" : "notebookSite.fullscreen")}><Button variant="outline" size="sm" aria-pressed={fullscreen} onClick={() => setFullscreen((value) => !value)}>{t(fullscreen ? "notebookSite.exitFullscreen" : "notebookSite.fullscreen")}</Button></ButtonTooltip>
       </div>}
       <div
-        aria-label={diagramTitle(diagram, locale)}
+        aria-label={diagram.kind === "mind-map" ? t("diagram.mindMap") : diagram.kind === "architecture" ? t("diagram.architecture") : t("diagram.flowchart")}
         className="edgeever-x6-diagram"
         data-diagram-kind={diagram.kind}
         key={diagram.kind}
         ref={containerRef}
-        role="img"
+        role={resourceBasePath && diagram.nodes.some((node) => node.imageResourceId) ? "group" : "img"}
       />
+      {imagePreview && <DiagramImagePreview image={imagePreview} onClose={() => setImagePreview(null)} />}
     </section>
   );
 };

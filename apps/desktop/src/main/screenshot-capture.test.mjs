@@ -15,9 +15,17 @@ import {
   screenshotNoteTitle,
 } from "./screenshot-capture.mjs";
 
-const mainSource = readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+const mainSource = ["./index.mjs", "./main-ipc-handlers.mjs"]
+  .map((file) => readFileSync(new URL(file, import.meta.url), "utf8"))
+  .join("\n");
+const screenshotControllerSource = readFileSync(new URL("./screenshot-import-controller.mjs", import.meta.url), "utf8");
+const shortcutControllerSource = readFileSync(new URL("./global-shortcut-controller.mjs", import.meta.url), "utf8");
+const shellMenuSource = readFileSync(new URL("./desktop-shell-menu.mjs", import.meta.url), "utf8");
 const preloadSource = readFileSync(new URL("../preload/index.cjs", import.meta.url), "utf8");
-const workspaceSource = readFileSync(new URL("../../../web/src/components/WorkspaceApp.tsx", import.meta.url), "utf8");
+const workspaceSource = [
+  "../../../web/src/components/WorkspaceApp.tsx",
+  "../../../web/src/hooks/useWorkspaceDesktopImports.ts",
+].map((file) => readFileSync(new URL(file, import.meta.url), "utf8")).join("\n");
 
 describe("screenshot capture helpers", () => {
   test("opens the macOS interactive region selector and writes a png", () => {
@@ -86,6 +94,8 @@ describe("screenshot capture helpers", () => {
     const date = new Date(2026, 8, 14, 11, 8, 3);
     expect(screenshotNoteTitle("zh-CN", date)).toBe("截图 2026-09-14 11:08");
     expect(screenshotNoteTitle("en-US", date)).toBe("Screenshot 2026-09-14 11:08");
+    expect(screenshotNoteTitle("pl", date)).toBe("Zrzut ekranu 2026-09-14 11:08");
+    expect(screenshotNoteTitle("ru-RU", date)).toBe("Снимок экрана 2026-09-14 11:08");
     expect(screenshotFileName(date)).toBe("screenshot-20260914-110803.png");
   });
 
@@ -203,33 +213,37 @@ describe("screenshot capture guard", () => {
 describe("desktop screenshot to note wiring", () => {
   test("replaces the tray sync and backup actions with screenshot capture", () => {
     expect(mainSource).toContain("captureScreenshotToNote");
-    expect(mainSource).toContain("captureScreenToNote");
-    expect(mainSource).toContain("captureRegionScreenToNote");
-    expect(mainSource).toContain("openScreenshotRegionSelector");
-    expect(mainSource).toContain("cancelScreenshotRegionSelection");
+    expect(mainSource).toContain("createScreenshotImportController");
     expect(mainSource).toContain("desktop:set-screenshot-shortcut");
-    expect(mainSource).toContain("parseStoredGlobalShortcuts");
-    expect(mainSource).not.toContain("JSON.stringify({ binding })");
-    expect(mainSource).toContain("createScreenshotCaptureGuard");
-    expect(mainSource).toContain("sentScreenshotCaptureIds");
-    expect(mainSource).toContain("pendingScreenshotImport = null");
-    expect(mainSource).not.toContain("overlay.html");
-    expect(mainSource).toContain("screenshot-region.html");
-    expect(mainSource).toContain("copy.screenshotToNote");
-    expect(mainSource).toContain("formatGlobalShortcutForHumans");
-    expect(mainSource).not.toContain('label: copy.syncNow, click: () => sendDesktopCommand("sync-now")');
-    expect(mainSource).not.toContain('label: copy.backupNow, click: () => sendDesktopCommand("backup-now")');
+    expect(screenshotControllerSource).toContain("captureScreenToNote");
+    expect(screenshotControllerSource).toContain("captureRegionScreenToNote");
+    expect(screenshotControllerSource).toContain("openScreenshotRegionSelector");
+    expect(screenshotControllerSource).toContain("cancelScreenshotRegionSelection");
+    expect(shortcutControllerSource).toContain("parseStoredGlobalShortcuts");
+    expect(shortcutControllerSource).not.toContain("JSON.stringify({ binding })");
+    expect(screenshotControllerSource).toContain("createScreenshotCaptureGuard");
+    expect(screenshotControllerSource).toContain("sentScreenshotCaptureIds");
+    expect(screenshotControllerSource).toContain("pendingScreenshotImport = null");
+    expect(screenshotControllerSource).not.toContain("overlay.html");
+    expect(screenshotControllerSource).toContain("screenshot-region.html");
+    expect(shellMenuSource).toContain("copy.screenshotToNote");
+    expect(shellMenuSource).toContain("formatGlobalShortcutForHumans");
+    expect(shellMenuSource).not.toContain('label: copy.syncNow, click: () => sendDesktopCommand("sync-now")');
+    expect(shellMenuSource).not.toContain('label: copy.backupNow, click: () => sendDesktopCommand("backup-now")');
     expect(preloadSource).toContain("setScreenshotShortcut");
     expect(preloadSource).toContain("onImportScreenshot");
     expect(preloadSource).toContain("screenshotImportListener");
     expect(preloadSource).toContain("rendererReadySent");
     expect(preloadSource).toContain("removeAllListeners");
     expect(preloadSource).toContain('value.type === "Buffer"');
-    expect(workspaceSource).toContain("onImportScreenshot");
-    expect(workspaceSource).toContain("createScreenshotMemo");
-    expect(workspaceSource).toContain("screenshotImportGate");
-    expect(workspaceSource).toContain("handleImportScreenshotRef");
-    expect(workspaceSource).toContain("screenshotFileFromImportPayload");
+    expect(workspaceSource).toContain("importDesktopScreenshot(payload");
     expect(workspaceSource).not.toContain("setPendingEditorInsert");
+  });
+
+  test("subscribes to screenshots before the preload can flush a queued capture", () => {
+    const screenshotListener = workspaceSource.indexOf("bridge.onImportScreenshot");
+    const markdownListener = workspaceSource.indexOf("bridge.onImportMarkdown");
+    expect(screenshotListener).toBeGreaterThan(-1);
+    expect(markdownListener).toBeGreaterThan(screenshotListener);
   });
 });

@@ -15,21 +15,26 @@ A practical guide to core workflows, key features, and real-world usage scenario
 - [6. X (Twitter) Post & Quote Clipping](#6-x-twitter-post--quote-clipping)
 - [7. Zhihu Answer & Column Article Clipping](#7-zhihu-answer--column-article-clipping)
 - [8. Reddit Discussion Post Clipping](#8-reddit-discussion-post-clipping)
+- [9. Instagram Post & Carousel Clipping](#9-instagram-post--carousel-clipping)
+- [10. GitHub Repository Info Clipping](#10-github-repository-info-clipping)
 
 ### AI-Powered Structuring & Multi-Dimensional Data
-- [9. AI Conversational Generation of Mind Maps, Flowcharts & Architecture Diagrams](#9-ai-conversational-generation-of-mind-maps-flowcharts--architecture-diagrams)
-- [10. AI Generation of Structured Infographics (Timelines, Matrices & Quadrants)](#10-ai-generation-of-structured-infographics-timelines-matrices--quadrants)
-- [11. AI Conversational Database Table Generation](#11-ai-conversational-database-table-generation)
-- [12. Public Online Form Collection from Database Tables](#12-public-online-form-collection-from-database-tables)
-- [13. Connecting Local Agents via ACP for Note Interaction](#13-connecting-local-agents-via-acp-for-note-interaction)
+- [11. AI Conversational Generation of Mind Maps, Flowcharts & Architecture Diagrams](#11-ai-conversational-generation-of-mind-maps-flowcharts--architecture-diagrams)
+- [12. AI Generation of Structured Infographics (Timelines, Matrices & Quadrants)](#12-ai-generation-of-structured-infographics-timelines-matrices--quadrants)
+- [13. AI Conversational Database Table Generation](#13-ai-conversational-database-table-generation)
+- [14. Public Online Form Collection from Database Tables](#14-public-online-form-collection-from-database-tables)
+- [15. Connecting Local Agents via ACP for Note Interaction](#15-connecting-local-agents-via-acp-for-note-interaction)
 
 ### Visual Styling & Omnichannel Publishing
-- [14. Note Export to Long Image & Code Cards](#14-note-export-to-long-image--code-cards)
-- [15. Social Media Poster & Cover Design from Notes](#15-social-media-poster--cover-design-from-notes)
-- [16. Copying Notes to WeChat Official Account & Blogs](#16-copying-notes-to-wechat-official-account--blogs)
+- [16. Note Export to Long Image & Code Cards](#16-note-export-to-long-image--code-cards)
+- [17. Social Media Poster & Cover Design from Notes](#17-social-media-poster--cover-design-from-notes)
+- [18. One-Click Rich Text Copy to Publishing Platforms](#18-one-click-rich-text-copy-to-publishing-platforms)
 
 ### Open Ecosystem & Extensibility
-- [17. Open Plugin API & Custom Plugin Development](#17-open-plugin-api--custom-plugin-development)
+- [19. Open Plugin API & Custom Plugin Development](#19-open-plugin-api--custom-plugin-development)
+
+### Third-Party Note Migration & Import
+- [20. One-Click Third-Party Note Platform Import](#20-one-click-third-party-note-platform-import)
 
 ---
 
@@ -40,7 +45,7 @@ A practical guide to core workflows, key features, and real-world usage scenario
 EdgeEver features a classic three-pane structure (Notebook Tree · Note Stream · Editor Canvas):
 
 - **Focus Mode**: Resizable and collapsible sidebars allow instant toggling into full-screen writing mode.
-- **Hybrid Editing**: The main editor supports both WYSIWYG rich text and Markdown syntax.
+- **Hybrid Editing**: The main editor supports both rich-text and Markdown editing.
 
 | Three-Pane Workspace Layout |
 :---:
@@ -54,8 +59,10 @@ EdgeEver features a classic three-pane structure (Notebook Tree · Note Stream �
 
 Select messages in WeChat, tap "Combine and Forward" (合并转发), and choose **EdgeEver** under "Forward to Other Apps" to convert conversations into structured notes.
 
+On Mac, if you haven’t chosen whether to enable the sharing extension, the desktop app shows a one-time setup prompt in the foreground. Select **Open System Settings** and turn on EdgeEver under **Sharing** to start forwarding directly from WeChat. If you dismiss the prompt, the guide is also available under **Settings → Backup & Import → Import from WeChat**.
+
 - **Format Parsing**: Parses senders, timestamps, emojis, and links into clean layouts.
-- **Media Preservation**: Images are embedded inline; documents and media files (`.xlsx`, `.pdf`, `.mp4`) are saved as attachments with full-text search support.
+- **Media Preservation**: Images are embedded inline; documents and media files are saved as attachments with full-text search support.
 
 | 1. Forward to EdgeEver | 2. Structured Note Preview |
 | :---: | :---: |
@@ -89,16 +96,16 @@ Select **EdgeEver** in the mobile system share sheet from any app to upload imag
 
 Right-click any note page and select **"Save Note to EdgeEver"** using the EdgeEver Web Clipper extension.
 
-- Captures title, topic tags, body text, publish timestamp, and source URL.
-- Automatically formats multi-image sets into multi-column gallery layouts.
+- Captures author, body text, topic tags, publish time, location, and source URL.
+- Preserves embedded images or video covers, and automatically formats multi-image sets into multi-column galleries.
 
 | 1. Right-Click Clipper Menu |
 | :---: |
-| ![Right-click save Xiaohongshu note to EdgeEver](assets/best-practices/original-image/web-clipper/xiaohongshu/xiaohongshu.png) |
+| ![Right-click save Xiaohongshu note to EdgeEver](assets/best-practices/original-image/web-clipper/xiaohongshu/xiaohongshu-liusu.png) |
 
-| 2. Multi-Column Gallery Note |
+| 2. Clipped Note Preview |
 | :---: |
-| ![Xiaohongshu note clipped into multi-column gallery](assets/best-practices/original-image/web-clipper/xiaohongshu/xiaohongshu-in-note.png) |
+| ![Xiaohongshu note clipped into EdgeEver note](assets/best-practices/original-image/web-clipper/xiaohongshu/xiaohongshu-liusu-in-note.png) |
 
 ---
 
@@ -139,21 +146,54 @@ Right-click any specific answer or article and select **"Save Answer/Article to 
 
 Right-click on the post title or body and select **"Save Selection to EdgeEver"**.
 
-- Captures thread title, subreddit (e.g. `r/AskReddit`), author handle, timestamp, and permalink to preserve community metadata.
+- Captures thread title, subreddit, author handle, publish time, and permalink with community details preserved.
 
 | 1. Right-Click Save Post |
 | :---: |
 | ![Right-click save Reddit post to EdgeEver](assets/best-practices/original-image/web-clipper/reddit/reddit.png) |
 
-| 2. Note with Community Metadata |
+| 2. Note with Community Details |
 | :---: |
 | ![Reddit post clipped into EdgeEver note](assets/best-practices/original-image/web-clipper/reddit/reddit-in-note.png) |
 
 ---
 
+### 9. Instagram Post & Carousel Clipping
+
+Right-click any Instagram post or carousel and select **"Save Post to EdgeEver"** using the EdgeEver Web Clipper extension.
+
+- Extracts author handle, caption text, publish time, topic tags, and source URL.
+- Captures multi-image carousel sets and video covers, automatically formatted into a multi-column gallery layout.
+
+| 1. Right-Click Save Instagram Post |
+| :---: |
+| ![Right-click save Instagram post to EdgeEver](assets/best-practices/original-image/web-clipper/instgram/ins.png) |
+
+| 2. Note with Post Info & Multi-Image Gallery |
+| :---: |
+| ![EdgeEver clipped Instagram post note effect](assets/best-practices/original-image/web-clipper/instgram/ins-in-note.png) |
+
+---
+
+### 10. GitHub Repository Info Clipping
+
+Right-click anywhere on the GitHub repository page and select **"Save Repository Info to EdgeEver"** using EdgeEver Web Clipper.
+
+- Extracts repository name, description, homepage URL, primary language, license, and topic tags into a structured technical card.
+
+| 1. Right-Click Save Repository Info |
+| :---: |
+| ![Right-click save GitHub repo info to EdgeEver](assets/best-practices/original-image/web-clipper/github/github.png) |
+
+| 2. Structured Repository Card Note |
+| :---: |
+| ![EdgeEver clipped GitHub repository card note effect](assets/best-practices/original-image/web-clipper/github/github-in-note.png) |
+
+---
+
 ## AI-Powered Structuring & Multi-Dimensional Data
 
-### 9. AI Conversational Generation of Mind Maps, Flowcharts & Architecture Diagrams
+### 11. AI Conversational Generation of Mind Maps, Flowcharts & Architecture Diagrams
 
 Prompt the AI Co-pilot (or connected local Agent) with natural language (e.g., "Generate a mind map / flowchart / architecture diagram about LLMs") to create editable diagrams directly in notes.
 
@@ -173,7 +213,7 @@ Prompt the AI Co-pilot (or connected local Agent) with natural language (e.g., "
 
 ---
 
-### 10. AI Generation of Structured Infographics (Timelines, Matrices & Quadrants)
+### 12. AI Generation of Structured Infographics (Timelines, Matrices & Quadrants)
 
 Use built-in infographic templates (timelines, comparison matrices, quadrants, and hierarchy charts) by prompting the AI Co-pilot with your topic.
 
@@ -190,7 +230,7 @@ Use built-in infographic templates (timelines, comparison matrices, quadrants, a
 
 ---
 
-### 11. AI Conversational Database Table Generation
+### 13. AI Conversational Database Table Generation
 
 Send a prompt to the AI Co-pilot (e.g., "Create a database table for social media content planning" or "Generate an employee onboarding tracker") to construct complete data tables.
 
@@ -207,7 +247,7 @@ Send a prompt to the AI Co-pilot (e.g., "Create a database table for social medi
 
 ---
 
-### 12. Public Online Form Collection from Database Tables
+### 14. Public Online Form Collection from Database Tables
 
 Click **"Form Collection"** at the top of any database table to generate a public online data entry form.
 
@@ -220,9 +260,9 @@ Click **"Form Collection"** at the top of any database table to generate a publi
 
 ---
 
-### 13. Connecting Local Agents via ACP for Note Interaction
+### 15. Connecting Local Agents via ACP for Note Interaction
 
-EdgeEver natively supports **ACP (Agent Client Protocol)**, allowing desktop clients to connect with local AI agent environments (such as Codex, Claude Code, DeepSeek Harness, Antigravity, etc.).
+Desktop clients can connect directly to local AI agents (such as Codex, Claude Code, Antigravity, etc.) via ACP.
 
 - **Local Authorization**: Grants local agents secure read/write access to user notes.
 - **In-Editor Chat**: Converse directly with local agents from the note sidebar for code reasoning, document synthesis, and knowledge retrieval.
@@ -235,12 +275,12 @@ EdgeEver natively supports **ACP (Agent Client Protocol)**, allowing desktop cli
 
 ## Visual Styling & Omnichannel Publishing
 
-### 14. Note Export to Long Image & Code Cards
+### 16. Note Export to Long Image & Code Cards
 
 Use the "Share as Image" feature to render notes into high-resolution long images or cards.
 
 - **Multiple Card Themes**: Choose from 8 curated card themes (Transparent, Quote, Book Excerpt, Memo, Dark, and more) with customizable typography and layout. Export high-res long images or copy directly to the clipboard.
-- **Technical Code Cards**: A dedicated "Code" theme features macOS-style window controls, line numbers, and monospace syntax highlighting.
+- **Technical Code Cards**: A dedicated "Code" theme features clean window styling, line numbers, and syntax highlighting.
 
 | 1. Card Theme Previews (e.g. Transparent) | 2. Font & Layout Customization |
 | :---: | :---: |
@@ -248,7 +288,7 @@ Use the "Share as Image" feature to render notes into high-resolution long image
 
 ---
 
-### 15. Social Media Poster & Cover Design from Notes
+### 17. Social Media Poster & Cover Design from Notes
 
 Click **"Create Poster"** in any note's action menu (or via "New → Poster") to load key takeaways and titles into the Poster Design Studio.
 
@@ -261,29 +301,29 @@ Click **"Create Poster"** in any note's action menu (or via "New → Poster") to
 
 ---
 
-### 16. Copying Notes to WeChat Official Account & Blogs
+### 18. One-Click Rich Text Copy to Publishing Platforms
 
-Select **"Copy to Official Account / Blog"** (复制到公众号 / 博客) from the note menu to convert notes into rich text with inline CSS.
+Select **"Copy as Rich Text"** from the note menu to copy your note with its formatting and images preserved for external content editors.
 
-- Paste directly into the WeChat Official Account editor while preserving tables, callouts, code blocks, lists, and typography styles.
+- Paste directly into WeChat Official Account, Zhihu, X Articles, Substack, and blog editors while preserving tables, callouts, code blocks, lists, and typography styles.
 
-| 1. Copy to Official Account / Blog |
+| 1. Select "Copy as Rich Text" in Note Menu |
 | :---: |
-| ![EdgeEver note menu copy to WeChat MP](assets/best-practices/original-image/wechat-article-copy-to/right-menu.png) |
+| ![EdgeEver note menu Copy as Rich Text](assets/best-practices/original-image/wechat-article-copy-to/right-menu-v2.png) |
 
-| 2. WeChat Official Account Editor Layout |
+| 2. Rich Text Editor Paste Result (WeChat Official Account Example) |
 | :---: |
-| ![Note pasted into WeChat MP editor layout](assets/best-practices/original-image/wechat-article-copy-to/show-in-wechat-editor.png) |
+| ![Note pasted into WeChat Official Account editor layout](assets/best-practices/original-image/wechat-article-copy-to/show-in-wechat-editor.png) |
 
 ---
 
 ## Open Ecosystem & Extensibility
 
-### 17. Open Plugin API & Custom Plugin Development
+### 19. Open Plugin API & Custom Plugin Development
 
-EdgeEver features an extension manager supporting one-click installation via GitHub repository URLs or Manifest links, with cross-device workspace synchronization between Web and Desktop.
+EdgeEver features an extension manager supporting one-click installation from the marketplace or GitHub repositories, with settings synced across Web and Desktop.
 
-- **Core API Capabilities**: Bidirectional note read/write, custom DOM panels/embed blocks, unified settings, isolated storage, and direct invocation of workspace-configured AI models.
+- **Core Capabilities**: Extend note reading/writing, add custom UI panels, and invoke workspace-configured AI models directly.
 - **Official Open-Source Reference Implementations**:
   - **Task Aggregation ([EdgeEver Tasks](https://github.com/tianma-if/edgeever-tasks))**: Aggregates Markdown todo items across all notes with status filtering and two-way navigation.
   - **AI RSS Feed Assistant ([EdgeEver AI RSS](https://github.com/tianma-if/edgeever-ai-rss))**: Automatically captures RSS/Atom feeds and uses AI to generate structured daily digest notes.
@@ -296,3 +336,23 @@ EdgeEver features an extension manager supporting one-click installation via Git
 | 2. Plugin API Namespaces & Documentation |
 | :---: |
 | ![EdgeEver plugin development API reference and documentation](assets/best-practices/original-image/plugin/plugin-api.png) |
+
+---
+
+## Third-Party Note Migration & Import
+
+### 20. One-Click Third-Party Note Platform Import
+
+Go to **Settings → Backup & Import → Import from Other Apps** and click **Start Import** to migrate from mainstream note-taking apps directly in the Web or Desktop client without CLI setup.
+
+- **Multi-Platform Support**: Built-in migration for **Notion**, **SiYuan**, **flomo**, **Evernote**, **Obsidian**, and **Joplin**.
+- **Lossless Migration**: Drag and drop exported files, folders, or archives to preserve notebook hierarchy, tags, and embedded media.
+- For export steps and AI Agent (MCP) migration workflows, see the [Third-Party Notes Import Guide](note-migration-guide.en-US.md).
+
+| 1. "Import from Other Apps" in Settings |
+| :---: |
+| ![EdgeEver Backup & Import settings showing Import from Other Apps entrance](assets/best-practices/original-image/import-from-other-note/import-in-setting-v2.png) |
+
+| 2. Select Source Platform & Load Files |
+| :---: |
+| ![EdgeEver Import Notes dialog supporting spreadsheets, Markdown, Notion, SiYuan, flomo, Evernote, Obsidian, and Joplin](assets/best-practices/original-image/import-from-other-note/import-dialog-v3.png) |

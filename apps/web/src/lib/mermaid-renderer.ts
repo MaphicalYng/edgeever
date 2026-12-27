@@ -1,68 +1,85 @@
-import type { MermaidThemeName, MermaidThemePalette } from "../components/ThemeProvider";
-import { scaleMermaidSvg } from "./mermaid-svg";
+import type { MermaidThemePalette } from "../components/ThemeProvider";
 import { getOfficialMermaidThemeVariables } from "./mermaid-theme";
 
-interface MermaidRenderFallbackOptions {
-  source?: string;
-  renderBeautiful: () => string | Promise<string>;
-  renderOfficial: () => string | Promise<string>;
-}
-
-export const renderMermaidWithFallback = async ({
-  source = "",
-  renderBeautiful,
-  renderOfficial,
-}: MermaidRenderFallbackOptions) => {
-  // The compact renderer offsets subgraph nodes without moving their edge endpoints.
-  // It can return a valid SVG with disconnected arrows, so exceptions are insufficient.
-  if (/^\s*subgraph\b/m.test(source)) return renderOfficial();
-
-  try {
-    return await renderBeautiful();
-  } catch {
-    return renderOfficial();
-  }
-};
-
 let officialModule: Promise<typeof import("mermaid")["default"]> | undefined;
-let compactModule: Promise<typeof import("beautiful-mermaid")> | undefined;
 let officialQueue: Promise<unknown> = Promise.resolve();
 let renderSequence = 0;
 
+const yieldAfterQueuedRender = () => new Promise<void>((resolve) => {
+  if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+    window.requestAnimationFrame(() => window.setTimeout(resolve, 0));
+    return;
+  }
+  setTimeout(resolve, 0);
+});
+
+export class MermaidRenderSkippedError extends Error {
+  constructor() {
+    super("Mermaid render skipped because the diagram is no longer active");
+    this.name = "MermaidRenderSkippedError";
+  }
+}
+
 export const renderThemedMermaidSvg = (
   source: string,
-  { theme, palette, font, padding }: {
-    theme: MermaidThemeName;
+  { palette, font, padding, shouldStart }: {
     palette: MermaidThemePalette;
     font: string;
     padding: number;
+    shouldStart?: () => boolean;
   },
-) => renderMermaidWithFallback({
-  source,
-  renderBeautiful: async () => {
-    const { renderMermaidSVG, THEMES } = await (compactModule ??= import("beautiful-mermaid"));
-    return scaleMermaidSvg(renderMermaidSVG(source, {
-      ...THEMES[theme], ...palette, transparent: true, font, padding,
-    }));
-  },
-  renderOfficial: () => {
-    // Mermaid configuration is global. Keep initialization and rendering together
-    // when several blocks or export jobs request different themes concurrently.
-    const result = officialQueue.then(async () => {
-      const mermaid = await (officialModule ??= import("mermaid").then(({ default: module }) => module));
-      mermaid.initialize({
-        startOnLoad: false,
-        securityLevel: "strict",
-        suppressErrorRendering: true,
-        theme: "base",
-        themeVariables: getOfficialMermaidThemeVariables(palette),
-      });
-      const valid = await mermaid.parse(source, { suppressErrors: true });
-      if (!valid) throw new Error("Invalid Mermaid diagram");
-      const { svg } = await mermaid.render(`edgeever-mermaid-${++renderSequence}`, source);
-      return svg;
+) => {
+  // Mermaid configuration is global. Serialize initialization and rendering
+  // so concurrent previews and exports keep their own appearance.
+  const result = officialQueue.then(async () => {
+    if (shouldStart && !shouldStart()) {
+      throw new MermaidRenderSkippedError();
+    }
+    const mermaid = await (officialModule ??= import("mermaid").then(({ default: module }) => module));
+    if (shouldStart && !shouldStart()) {
+      throw new MermaidRenderSkippedError();
+    }
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      suppressErrorRendering: true,
+      theme: "base",
+      // Keep the existing layout for notes that do not specify one.
+      layout: "dagre",
+      fontFamily: font,
+      themeVariables: getOfficialMermaidThemeVariables(palette),
+      flowchart: {
+        diagramPadding: padding,
+        nodeSpacing: 32,
+        rankSpacing: 40,
+        padding: 12,
+      },
+      // Keep label metrics the same in the measurement host and inside note prose.
+      themeCSS: `
+        foreignObject, text { letter-spacing: normal; }
+        .node > rect.basic.label-container { rx: 5px; ry: 5px; }
+        .cluster > rect { rx: 6px; ry: 6px; }
+        .edgeLabel .labelBkg { border-radius: 3px; }
+        .edgeLabel rect { opacity: 1; rx: 3px; ry: 3px; }
+      `,
     });
-    officialQueue = result.catch(() => undefined);
-    return result;
-  },
-});
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;left:0;top:0;visibility:hidden";
+    // Mermaid measures HTML labels in viewport pixels but sizes them in SVG
+    // units. Keep the temporary measurement host at 1×, including when the
+    // document is scaled. The returned SVG still follows the user's zoom.
+    const documentZoom = document.body.currentCSSZoom || 1;
+    host.style.zoom = documentZoom === 1 ? "reset" : String(1 / documentZoom);
+    document.body.appendChild(host);
+    try {
+      const { svg } = await mermaid.render(`edgeever-mermaid-${++renderSequence}`, source, host);
+      return svg;
+    } finally {
+      host.remove();
+    }
+  });
+  // Yield a frame between queued renders so newly mounted diagrams can expand
+  // and off-screen observers can update before the next diagram starts.
+  officialQueue = result.catch(() => undefined).then(yieldAfterQueuedRender);
+  return result;
+};

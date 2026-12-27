@@ -2,10 +2,11 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { MemoTemplate } from "@edgeever/shared";
 import { listMemoTemplateGallery } from "@edgeever/shared/memo-template-gallery";
+import { getBrowserTimeZone } from "@edgeever/shared/mobile-native";
 import { localizeDefaultMemoTemplate } from "@edgeever/shared/memo-template-seeds";
-import type { createEdgeEverClient } from "@edgeever/client";
+import type { createMobileEdgeEverClient } from "@edgeever/client/mobile";
 import { Modal, Pressable, ScrollView, View } from "react-native";
-import { ActivityIndicator, FileText, LayoutTemplate, X } from "./icons";
+import { ActivityIndicator, Clipboard, FileText, LayoutTemplate, X } from "./icons";
 import { Text } from "./LocalizedText";
 import {
   galleryEntryToMobileSelectableTemplate,
@@ -17,7 +18,7 @@ import {
 import { useMobileLocale } from "../lib/mobile-locale";
 import { styles } from "../screens/workspace-styles";
 
-type MobileClient = ReturnType<typeof createEdgeEverClient>;
+type MobileClient = ReturnType<typeof createMobileEdgeEverClient>;
 
 /**
  * Template picker.
@@ -77,7 +78,10 @@ export const MobileTemplatePickerModal = ({
       : "";
 
   const handleSelect = (template: MobileSelectableTemplate) => {
-    onSelect(mobileTemplateToCreateSeed(template));
+    onSelect(mobileTemplateToCreateSeed(template, {
+      locale: resolvedLocale,
+      timeZone: getBrowserTimeZone(),
+    }));
     onClose();
   };
 
@@ -167,6 +171,7 @@ export const MobileCreateChoiceModal = ({
   bottomOffset = 0,
   canCreate,
   onBlank,
+  onClipboard,
   onClose,
   onTemplate,
   visible,
@@ -174,6 +179,7 @@ export const MobileCreateChoiceModal = ({
   bottomOffset?: number;
   canCreate: boolean;
   onBlank: () => void;
+  onClipboard?: () => void;
   onClose: () => void;
   onTemplate: () => void;
   visible: boolean;
@@ -228,6 +234,25 @@ export const MobileCreateChoiceModal = ({
                 <Text style={styles.templateChoiceDescription}>{translate("使用会议纪要、周报等预设结构")}</Text>
               </View>
             </Pressable>
+            {onClipboard ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={!canCreate}
+                onPress={() => {
+                  onClose();
+                  onClipboard();
+                }}
+                style={[styles.templateChoiceRow, !canCreate && styles.templateChoiceRowDisabled]}
+              >
+                <View style={styles.templateChoiceIcon}>
+                  <Clipboard color="#0f172a" size={18} />
+                </View>
+                <View style={styles.templateChoiceText}>
+                  <Text style={styles.templateChoiceTitle}>{translate("从剪贴板剪藏")}</Text>
+                  <Text style={styles.templateChoiceDescription}>{translate("识别剪贴板中的链接或文本并创建笔记")}</Text>
+                </View>
+              </Pressable>
+            ) : null}
           </View>
         </Pressable>
       </Pressable>

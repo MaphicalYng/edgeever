@@ -1,12 +1,7 @@
-import { useCallback, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import Lightbox from "yet-another-react-lightbox";
-import Zoom from "yet-another-react-lightbox/plugins/zoom";
-import Thumbnails from "yet-another-react-lightbox/plugins/thumbnails";
-
-import "yet-another-react-lightbox/styles.css";
-import "yet-another-react-lightbox/plugins/thumbnails.css";
+import { DeferredToolLoading } from "./DeferredToolLoading";
 
 import {
   Paperclip,
@@ -19,6 +14,11 @@ import {
   X,
   Loader2,
   Trash2,
+  CheckSquare,
+  Check,
+  AlertCircle,
+  Download,
+  Eye,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -27,13 +27,30 @@ import { formatDateTime } from "@/lib/utils";
 import { WORKSPACE_PAGE_TITLE_CLASSNAME } from "@/lib/workspace-ui";
 import type { EdgeEverRepository } from "@/lib/repository";
 import { isPdfAttachment, type ResourceListItem } from "@edgeever/shared";
-import { PdfViewer } from "@/components/pdf/PdfViewer";
+
 import { PdfThumbnail } from "@/components/pdf/PdfThumbnail";
 import { AttachmentFileIcon } from "@/components/attachments/AttachmentFileIcon";
 import { AppConfirmDialog } from "@/components/dialogs/ConfirmDialogs";
 import { ExecutionCenterButton } from "@/components/execution/ExecutionCenterButton";
 
 import { formatBytes } from "@/lib/format-bytes";
+import { downloadAssetFile, downloadAssetSelection } from "@/lib/asset-download";
+import { isEditableTextResource, MAX_EDITABLE_TEXT_BYTES } from "@/lib/editable-text-resource";
+import type { AssetTextMode } from "./AssetTextEditor";
+import { AssetItemActions } from "./AssetItemActions";
+import { AssetRenameDialog } from "./AssetRenameDialog";
+import {
+  areAllFilteredResourcesSelected,
+  deleteSelectedResources,
+  reconcileSelectedResourceIds,
+  toggleSelectAllFilteredResources,
+  toggleSelectedResourceId,
+} from "@/lib/assets-selection";
+import { RESOURCES_REFRESHED_EVENT, summarizeResources, type ResourceListResult } from "@/lib/resource-summary-cache";
+
+const PdfViewer = lazy(() => import("@/components/pdf/PdfViewer").then((module) => ({ default: module.PdfViewer })));
+const AssetLightbox = lazy(() => import("./AssetLightbox").then((module) => ({ default: module.AssetLightbox })));
+const AssetTextEditor = lazy(() => import("./AssetTextEditor").then((module) => ({ default: module.AssetTextEditor })));
 
 export { formatBytes } from "@/lib/format-bytes";
 
@@ -49,6 +66,7 @@ const DOCUMENT_MIME_TYPES = new Set([
   "text/markdown",
   "application/json",
   "application/xml",
+  "image/svg+xml",
   "text/html",
   "text/css",
   "text/javascript",
@@ -72,13 +90,34 @@ export const AssetsPane = ({ onClose, repository, onOpenExecutionCenter }: Asset
   });
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [pdfPreview, setPdfPreview] = useState<ResourceListItem | null>(null);
+  const [textEditorResource, setTextEditorResource] = useState<ResourceListItem | null>(null);
+  const [textEditorMode, setTextEditorMode] = useState<AssetTextMode>("preview");
   const [deleteTarget, setDeleteTarget] = useState<ResourceListItem | null>(null);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchDeleteConfirmOpen, setBatchDeleteConfirmOpen] = useState(false);
+  const [batchDeleteFeedback, setBatchDeleteFeedback] = useState<string | null>(null);
+  const [renameTarget, setRenameTarget] = useState<ResourceListItem | null>(null);
+  const [renameFilename, setRenameFilename] = useState("");
+  const [downloadingResourceId, setDownloadingResourceId] = useState<string | null>(null);
+  const [downloadingArchive, setDownloadingArchive] = useState(false);
+  const [downloadFeedback, setDownloadFeedback] = useState<string | null>(null);
 
   // Query resources
   const resourcesQuery = useQuery({
     queryKey: ["resources"],
     queryFn: () => repository.listResources(),
   });
+
+  useEffect(() => {
+    const handleResourcesRefreshed = (event: Event) => {
+      const refreshed = (event as CustomEvent<ResourceListResult>).detail;
+      if (!refreshed) return;
+      queryClient.setQueryData(["resources"], refreshed);
+    };
+    window.addEventListener(RESOURCES_REFRESHED_EVENT, handleResourcesRefreshed);
+    return () => window.removeEventListener(RESOURCES_REFRESHED_EVENT, handleResourcesRefreshed);
+  }, [queryClient]);
 
   const resources = resourcesQuery.data?.resources ?? [];
   const summary = resourcesQuery.data?.summary ?? {
@@ -92,6 +131,62 @@ export const AssetsPane = ({ onClose, repository, onOpenExecutionCenter }: Asset
     mutationFn: (resourceId: string) => repository.deleteResource(resourceId),
     onSuccess: async () => {
       setDeleteTarget(null);
+      await queryClient.invalidateQueries({ queryKey: ["resources"] });
+    },
+  });
+
+  const batchDeleteMutation = useMutation({
+    mutationFn: (resourceIds: string[]) =>
+      deleteSelectedResources({
+        resourceIds,
+        deleteResource: (resourceId) => repository.deleteResource(resourceId),
+      }),
+    onSuccess: async (result) => {
+      if (result.deletedIds.length > 0) {
+        await queryClient.invalidateQueries({ queryKey: ["resources"] });
+      }
+      if (result.failed.length === 0) {
+        setBatchDeleteConfirmOpen(false);
+        setBatchDeleteFeedback(null);
+        setSelectedIds(new Set());
+        setSelectionMode(false);
+        return;
+      }
+      const failedSet = new Set(result.failed.map((item) => item.id));
+      setSelectedIds(failedSet);
+      if (result.deletedIds.length > 0) {
+        setBatchDeleteConfirmOpen(false);
+        setBatchDeleteFeedback(
+          t("assets.batchDeletePartial", {
+            deleted: result.deletedIds.length,
+            failed: result.failed.length,
+          }),
+        );
+      }
+    },
+  });
+
+  const renameMutation = useMutation({
+    mutationFn: ({ resourceId, filename }: { resourceId: string; filename: string }) =>
+      repository.renameResource(resourceId, filename),
+    onSuccess: async ({ resource }, { filename }) => {
+      const nextFilename = resource.filename || filename;
+      queryClient.setQueryData<ResourceListResult>(["resources"], (current) => {
+        if (!current) return current;
+        const resources = current.resources.map((item) => item.id === resource.id
+          ? {
+            ...item,
+            ...resource,
+            filename: nextFilename,
+            memoTitle: item.memoTitle,
+            memoExcerpt: item.memoExcerpt,
+            memoDeleted: item.memoDeleted,
+          }
+          : item);
+        return { resources, summary: summarizeResources(resources) };
+      });
+      setRenameTarget(null);
+      setRenameFilename("");
       await queryClient.invalidateQueries({ queryKey: ["resources"] });
     },
   });
@@ -123,6 +218,69 @@ export const AssetsPane = ({ onClose, repository, onOpenExecutionCenter }: Asset
     });
   }, [resources, filterType, searchQuery]);
 
+  useEffect(() => {
+    setSelectedIds((current) => {
+      const reconciled = reconcileSelectedResourceIds(current, filteredResources);
+      return reconciled.size === current.size ? current : reconciled;
+    });
+  }, [filteredResources]);
+
+  const downloadInProgress = downloadingResourceId !== null || downloadingArchive;
+
+  const requestResourceRename = (resource: ResourceListItem) => {
+    renameMutation.reset();
+    setRenameTarget(resource);
+    setRenameFilename(resource.filename || "");
+  };
+
+  const closeRenameDialog = () => {
+    if (renameMutation.isPending) return;
+    renameMutation.reset();
+    setRenameTarget(null);
+    setRenameFilename("");
+  };
+
+  const handleRenameSubmit = () => {
+    if (!renameTarget || !renameFilename.trim() || renameMutation.isPending) return;
+    renameMutation.mutate({ resourceId: renameTarget.id, filename: renameFilename.trim() });
+  };
+
+  const exitSelectionMode = useCallback(() => {
+    if (batchDeleteMutation.isPending || downloadingArchive) return;
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+    setBatchDeleteConfirmOpen(false);
+    setBatchDeleteFeedback(null);
+    batchDeleteMutation.reset();
+  }, [batchDeleteMutation, downloadingArchive]);
+
+  useEffect(() => {
+    if (!selectionMode || batchDeleteConfirmOpen || deleteTarget || renameTarget || lightboxIndex !== null || pdfPreview || textEditorResource) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        exitSelectionMode();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [selectionMode, batchDeleteConfirmOpen, deleteTarget, renameTarget, lightboxIndex, pdfPreview, textEditorResource, exitSelectionMode]);
+
+  const selectedCount = selectedIds.size;
+  const allFilteredSelected = areAllFilteredResourcesSelected(selectedIds, filteredResources);
+
+  const toggleResourceSelection = (resourceId: string) => {
+    setBatchDeleteFeedback(null);
+    setSelectedIds((current) => toggleSelectedResourceId(current, resourceId));
+  };
+
+  const handleToggleSelectAll = () => {
+    setBatchDeleteFeedback(null);
+    setSelectedIds((current) => toggleSelectAllFilteredResources(current, filteredResources));
+  };
+
   // Lightbox slides
   const imageResources = useMemo(() => {
     return filteredResources.filter((r) => r.kind === "image");
@@ -153,8 +311,47 @@ export const AssetsPane = ({ onClose, repository, onOpenExecutionCenter }: Asset
       handleImageClick(resource.id);
     } else if (isPdfAttachment(resource.mimeType, resource.filename)) {
       setPdfPreview(resource);
+    } else if (
+      isEditableTextResource(resource.mimeType, resource.filename) &&
+      resource.byteSize <= MAX_EDITABLE_TEXT_BYTES
+    ) {
+      setTextEditorMode("preview");
+      setTextEditorResource(resource);
     } else {
       window.open(resource.url, "_blank", "noopener,noreferrer");
+    }
+  };
+
+  const handleResourceEdit = (resource: ResourceListItem) => {
+    setTextEditorMode("edit");
+    setTextEditorResource(resource);
+  };
+
+  const handleResourceDownload = async (resource: ResourceListItem) => {
+    if (downloadInProgress) return;
+    setDownloadingResourceId(resource.id);
+    setDownloadFeedback(null);
+    try {
+      await downloadAssetFile(repository, resource);
+    } catch {
+      setDownloadFeedback(t("assets.downloadFailed"));
+    } finally {
+      setDownloadingResourceId(null);
+    }
+  };
+
+  const handleDownloadSelected = async () => {
+    if (downloadInProgress || selectedCount === 0) return;
+    const selectedResources = filteredResources.filter((resource) => selectedIds.has(resource.id));
+    if (selectedResources.length === 0) return;
+    setDownloadingArchive(true);
+    setDownloadFeedback(null);
+    try {
+      await downloadAssetSelection(repository, selectedResources);
+    } catch {
+      setDownloadFeedback(t("assets.downloadArchiveFailed"));
+    } finally {
+      setDownloadingArchive(false);
     }
   };
 
@@ -175,7 +372,10 @@ export const AssetsPane = ({ onClose, repository, onOpenExecutionCenter }: Asset
       ? t("assets.previewPdf", { filename: resource.filename || resource.id })
       : resource.kind === "image"
         ? t("assets.previewImage")
-        : t("assets.downloadOpen");
+        : isEditableTextResource(resource.mimeType, resource.filename) &&
+            resource.byteSize <= MAX_EDITABLE_TEXT_BYTES
+          ? t("assets.previewText", { filename: resource.filename || resource.id })
+          : t("assets.downloadOpen");
 
   const getResourceMemoSource = (resource: { memoDeleted: boolean; memoTitle: string | null; memoExcerpt: string | null; memoId: string }) =>
     resource.memoDeleted ? t("assets.deletedMemo") : resource.memoTitle || resource.memoExcerpt || resource.memoId;
@@ -211,6 +411,12 @@ export const AssetsPane = ({ onClose, repository, onOpenExecutionCenter }: Asset
               <span>{t("assets.fileCount", { count: summary.totalCount })}</span>
               <span>•</span>
               <span>{t("assets.imageCount", { count: summary.imageCount })}</span>
+              {summary.totalCount > resources.length ? (
+                <>
+                  <span>•</span>
+                  <span>{t("assets.showingRecentCount", { count: resources.length })}</span>
+                </>
+              ) : null}
             </p>
           </div>
         </div>
@@ -260,7 +466,34 @@ export const AssetsPane = ({ onClose, repository, onOpenExecutionCenter }: Asset
               )}
             </div>
 
-            {/* Layout switches */}
+            {/* Multi-select & Layout switches */}
+            <ButtonTooltip title={selectionMode ? t("assets.exitSelection") : t("assets.select")}>
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectionMode) {
+                    exitSelectionMode();
+                  } else {
+                    setBatchDeleteFeedback(null);
+                    setSelectionMode(true);
+                  }
+                }}
+                disabled={!selectionMode && filteredResources.length === 0}
+                aria-label={selectionMode ? t("assets.exitSelection") : t("assets.select")}
+                aria-pressed={selectionMode}
+                className={`flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:pointer-events-none disabled:opacity-40 ${
+                  selectionMode
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-slate-200 bg-slate-50/50 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                }`}
+              >
+                <CheckSquare className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">
+                  {selectionMode ? t("assets.exitSelection") : t("assets.select")}
+                </span>
+              </button>
+            </ButtonTooltip>
+
             <div className="flex h-9 shrink-0 items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50/50 p-0.5">
               <ButtonTooltip title={t("assets.gridView")}>
                 <button
@@ -289,6 +522,122 @@ export const AssetsPane = ({ onClose, repository, onOpenExecutionCenter }: Asset
             </div>
           </div>
         </div>
+        {selectionMode ? (
+          <div className="scrollbar-none mx-auto mt-3 flex w-full max-w-4xl flex-nowrap items-center justify-between gap-2 overflow-x-auto py-1">
+            <div className="flex shrink-0 items-center gap-2">
+              <ButtonTooltip title={allFilteredSelected ? t("assets.deselectAll") : t("assets.selectAll")}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-9 shrink-0 gap-1 px-2 text-xs sm:gap-1.5 sm:px-2.5"
+                  disabled={filteredResources.length === 0 || batchDeleteMutation.isPending || downloadingArchive}
+                  aria-label={allFilteredSelected ? t("assets.deselectAll") : t("assets.selectAll")}
+                  aria-pressed={allFilteredSelected}
+                  onClick={handleToggleSelectAll}
+                >
+                  {allFilteredSelected
+                    ? <Check className="h-3.5 w-3.5 shrink-0" />
+                    : <CheckSquare className="h-3.5 w-3.5 shrink-0" />}
+                  {allFilteredSelected ? t("assets.deselectAll") : t("assets.selectAll")}
+                </Button>
+              </ButtonTooltip>
+              <span className="shrink-0 whitespace-nowrap text-xs font-medium text-slate-600">
+                {t("assets.selectedCount", { count: selectedCount })}
+              </span>
+            </div>
+            <div className="flex max-w-sm min-w-0 flex-1 items-center gap-2 lg:max-w-none lg:flex-none">
+              <ButtonTooltip title={t("assets.downloadSelected")}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-9 min-w-12 grow gap-1 whitespace-nowrap px-1.5 text-xs sm:gap-1.5 sm:px-2.5 lg:grow-0"
+                  disabled={selectedCount === 0 || downloadInProgress || batchDeleteMutation.isPending}
+                  aria-label={t("assets.downloadSelected")}
+                  aria-busy={downloadingArchive}
+                  onClick={() => void handleDownloadSelected()}
+                >
+                  {downloadingArchive
+                    ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                    : <Download className="h-3.5 w-3.5 shrink-0" />}
+                  <span className="lg:hidden">{t("assets.downloadShort")}</span>
+                  <span className="hidden lg:inline">{t("assets.downloadSelected")}</span>
+                </Button>
+              </ButtonTooltip>
+              <ButtonTooltip title={t("assets.deleteSelected")}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="danger"
+                  className="h-9 min-w-12 grow gap-1 whitespace-nowrap px-1.5 text-xs sm:gap-1.5 sm:px-2.5 lg:grow-0"
+                  disabled={selectedCount === 0 || batchDeleteMutation.isPending || downloadingArchive}
+                  aria-label={t("assets.deleteSelected")}
+                  onClick={() => {
+                    batchDeleteMutation.reset();
+                    setBatchDeleteConfirmOpen(true);
+                  }}
+                >
+                  <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                  <span className="lg:hidden">{t("common.delete")}</span>
+                  <span className="hidden lg:inline">{t("assets.deleteSelected")}</span>
+                </Button>
+              </ButtonTooltip>
+              <ButtonTooltip title={t("common.cancel")}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-9 min-w-12 grow gap-1 whitespace-nowrap px-1.5 text-xs sm:gap-1.5 sm:px-2.5 lg:grow-0"
+                  disabled={batchDeleteMutation.isPending || downloadingArchive}
+                  aria-label={t("common.cancel")}
+                  onClick={exitSelectionMode}
+                >
+                  <X className="h-3.5 w-3.5 shrink-0" />
+                  {t("common.cancel")}
+                </Button>
+              </ButtonTooltip>
+            </div>
+          </div>
+        ) : null}
+        {batchDeleteFeedback ? (
+          <div
+            role="status"
+            className="mx-auto mt-3 flex w-full max-w-4xl items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700"
+          >
+            <span className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              {batchDeleteFeedback}
+            </span>
+            <button
+              type="button"
+              aria-label={t("common.close")}
+              onClick={() => setBatchDeleteFeedback(null)}
+              className="rounded p-0.5 text-rose-600 hover:bg-rose-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : null}
+        {downloadFeedback ? (
+          <div
+            role="alert"
+            className="mx-auto mt-3 flex w-full max-w-4xl items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700"
+          >
+            <span className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              {downloadFeedback}
+            </span>
+            <button
+              type="button"
+              aria-label={t("common.close")}
+              onClick={() => setDownloadFeedback(null)}
+              className="rounded p-0.5 text-rose-600 hover:bg-rose-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {/* Main Content Area */}
@@ -314,33 +663,64 @@ export const AssetsPane = ({ onClose, repository, onOpenExecutionCenter }: Asset
           ) : layoutMode === "grid" ? (
             /* Grid View */
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4">
-              {filteredResources.map((resource) => (
+              {filteredResources.map((resource) => {
+                const isSelected = selectedIds.has(resource.id);
+                const canEditText = isEditableTextResource(resource.mimeType, resource.filename) &&
+                  resource.byteSize <= MAX_EDITABLE_TEXT_BYTES;
+                const canRename = !resource.id.startsWith("local_resource_");
+                return (
                 <div
                   key={resource.id}
-                  className="group relative flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-card shadow-sm transition-all duration-200 hover:border-slate-300 hover:shadow-md"
+                  className={`group relative flex flex-col overflow-hidden rounded-xl border bg-card shadow-sm transition-all duration-200 hover:shadow-md ${
+                    selectionMode && isSelected
+                      ? "border-slate-900 ring-2 ring-slate-900/15"
+                      : "border-slate-200 hover:border-slate-300"
+                  }`}
                 >
-                  <ButtonTooltip title={t("assets.deleteAria", { filename: resource.filename || resource.id })}>
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      aria-label={t("assets.deleteAria", { filename: resource.filename || resource.id })}
-                      className="edgeever-reveal-on-touch absolute right-2 top-2 z-10 h-8 w-8 bg-card/90 text-slate-500 opacity-0 shadow-sm transition-opacity hover:bg-rose-50 hover:text-rose-600 focus:opacity-100 group-hover:opacity-100 focus-within:opacity-100"
-                      onClick={() => requestResourceDelete(resource)}
+                  {selectionMode ? (
+                    <span
+                      aria-hidden="true"
+                      className={`absolute left-2 top-2 z-10 flex h-5 w-5 items-center justify-center rounded border transition-colors ${
+                        isSelected
+                          ? "border-slate-900 bg-slate-900 text-white"
+                          : "border-slate-300 bg-card/90 text-transparent"
+                      }`}
                     >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  </ButtonTooltip>
+                      <Check className="h-3.5 w-3.5" />
+                    </span>
+                  ) : (
+                    <AssetItemActions
+                      resource={resource}
+                      variant="grid"
+                      canRename={canRename}
+                      canEditText={canEditText}
+                      downloadInProgress={downloadInProgress}
+                      downloading={downloadingResourceId === resource.id}
+                      onEdit={() => handleResourceEdit(resource)}
+                      onDownload={() => void handleResourceDownload(resource)}
+                      onRename={() => requestResourceRename(resource)}
+                      onDelete={() => requestResourceDelete(resource)}
+                    />
+                  )}
                   {/* Thumbnail area */}
                   <div
-                    role="button"
+                    role={selectionMode ? "checkbox" : "button"}
+                    aria-checked={selectionMode ? isSelected : undefined}
                     tabIndex={0}
-                    aria-label={getResourceOpenLabel(resource)}
-                    onClick={() => handleResourceOpen(resource)}
+                    aria-label={
+                      selectionMode
+                        ? t("assets.selectAria", { filename: resource.filename || resource.id })
+                        : getResourceOpenLabel(resource)
+                    }
+                    onClick={() => (selectionMode ? toggleResourceSelection(resource.id) : handleResourceOpen(resource))}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
-                        handleResourceOpen(resource);
+                        if (selectionMode) {
+                          toggleResourceSelection(resource.id);
+                        } else {
+                          handleResourceOpen(resource);
+                        }
                       }
                     }}
                     className="relative aspect-square w-full cursor-pointer overflow-hidden bg-slate-50 flex items-center justify-center border-b border-slate-100"
@@ -368,16 +748,22 @@ export const AssetsPane = ({ onClose, repository, onOpenExecutionCenter }: Asset
                       </div>
                     )}
                     {/* Hover detail overlay */}
-                    <div className="absolute inset-0 bg-slate-900/40 opacity-0 transition-opacity duration-200 group-hover:opacity-100 flex items-center justify-center">
-                      <span className="rounded bg-card/90 px-2.5 py-1.5 text-xs font-semibold text-slate-800 shadow flex items-center gap-1">
-                        {resource.kind === "image"
-                          ? t("assets.previewImage")
-                          : isPdfAttachment(resource.mimeType, resource.filename)
-                            ? t("pdfViewer.fullscreen")
-                            : t("assets.downloadOpen")}
-                        <ExternalLink className="h-3 w-3" />
-                      </span>
-                    </div>
+                    {!selectionMode ? (
+                      <div className="absolute inset-0 bg-slate-900/40 opacity-0 transition-opacity duration-200 group-hover:opacity-100 flex items-center justify-center">
+                        <span className="rounded bg-card/90 px-2.5 py-1.5 text-xs font-semibold text-slate-800 shadow flex items-center gap-1">
+                          {resource.kind === "image"
+                            ? t("assets.previewImage")
+                            : isPdfAttachment(resource.mimeType, resource.filename)
+                              ? t("pdfViewer.fullscreen")
+                              : canEditText
+                                ? t("assets.previewText", { filename: resource.filename || resource.id })
+                                : t("assets.downloadOpen")}
+                          {resource.kind === "image" || isPdfAttachment(resource.mimeType, resource.filename) || canEditText
+                            ? <Eye className="h-3 w-3" />
+                            : <ExternalLink className="h-3 w-3" />}
+                        </span>
+                      </div>
+                    ) : null}
                   </div>
 
                   {/* Metadata area */}
@@ -402,29 +788,64 @@ export const AssetsPane = ({ onClose, repository, onOpenExecutionCenter }: Asset
                     </ButtonTooltip>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
             /* List View */
             <div className="flex flex-col gap-2.5">
-              {filteredResources.map((resource) => (
+              {filteredResources.map((resource) => {
+                const isSelected = selectedIds.has(resource.id);
+                const canEditText = isEditableTextResource(resource.mimeType, resource.filename) &&
+                  resource.byteSize <= MAX_EDITABLE_TEXT_BYTES;
+                const canRename = !resource.id.startsWith("local_resource_");
+                return (
                 <div
                   key={resource.id}
-                  className="group relative flex items-center gap-3.5 rounded-xl border border-slate-200/80 bg-card p-3.5 text-left transition-all duration-200 hover:border-slate-300 hover:shadow-sm"
+                  role={selectionMode ? "checkbox" : undefined}
+                  aria-checked={selectionMode ? isSelected : undefined}
+                  aria-label={selectionMode ? t("assets.selectAria", { filename: resource.filename || resource.id }) : undefined}
+                  tabIndex={selectionMode ? 0 : undefined}
+                  onClick={selectionMode ? () => toggleResourceSelection(resource.id) : undefined}
+                  onKeyDown={selectionMode ? (event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      toggleResourceSelection(resource.id);
+                    }
+                  } : undefined}
+                  className={`group relative flex items-center gap-3.5 rounded-xl border bg-card p-3.5 text-left transition-all duration-200 hover:shadow-sm ${
+                    selectionMode
+                      ? `cursor-pointer ${isSelected ? "border-slate-900 ring-2 ring-slate-900/15" : "border-slate-200/80 hover:border-slate-300"}`
+                      : "border-slate-200/80 hover:border-slate-300"
+                  }`}
                 >
+                  {selectionMode ? (
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors ${
+                        isSelected
+                          ? "border-slate-900 bg-slate-900 text-white"
+                          : "border-slate-300 bg-card text-transparent"
+                      }`}
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </span>
+                  ) : null}
                   {/* Left Icon/Thumbnail */}
                   <div
-                    role="button"
-                    tabIndex={0}
-                    aria-label={getResourceOpenLabel(resource)}
-                    onClick={() => handleResourceOpen(resource)}
-                    onKeyDown={(event) => {
+                    role={selectionMode ? undefined : "button"}
+                    tabIndex={selectionMode ? undefined : 0}
+                    aria-label={selectionMode ? undefined : getResourceOpenLabel(resource)}
+                    onClick={selectionMode ? undefined : () => handleResourceOpen(resource)}
+                    onKeyDown={selectionMode ? undefined : (event) => {
                       if (event.key === "Enter" || event.key === " ") {
                         event.preventDefault();
                         handleResourceOpen(resource);
                       }
                     }}
-                    className="relative flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg border border-slate-100 bg-slate-50/50"
+                    className={`relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-100 bg-slate-50/50 ${
+                      selectionMode ? "" : "cursor-pointer"
+                    }`}
                   >
                     {resource.kind === "image" ? (
                       <img
@@ -460,31 +881,23 @@ export const AssetsPane = ({ onClose, repository, onOpenExecutionCenter }: Asset
                   </div>
 
                   {/* Right Actions */}
-                  <ButtonTooltip title={t("assets.deleteAria", { filename: resource.filename || resource.id })}>
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      aria-label={t("assets.deleteAria", { filename: resource.filename || resource.id })}
-                      className="edgeever-reveal-on-touch h-8 w-8 text-slate-350 opacity-0 transition-all duration-150 hover:bg-rose-50 hover:text-rose-600 focus:opacity-100 group-hover:opacity-100 focus-within:opacity-100"
-                      onClick={() => requestResourceDelete(resource)}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  </ButtonTooltip>
-                  <ButtonTooltip title={t("assets.openInNewWindow")}>
-                    <a
-                      href={resource.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      aria-label={t("assets.openInNewWindow")}
-                      className="edgeever-reveal-on-touch flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 opacity-0 transition-all duration-150 hover:bg-slate-50 hover:text-slate-800 focus:opacity-100 focus-within:opacity-100 group-hover:opacity-100"
-                    >
-                      <ExternalLink className="h-4 w-4" />
-                    </a>
-                  </ButtonTooltip>
+                  {!selectionMode ? (
+                    <AssetItemActions
+                      resource={resource}
+                      variant="list"
+                      canRename={canRename}
+                      canEditText={canEditText}
+                      downloadInProgress={downloadInProgress}
+                      downloading={downloadingResourceId === resource.id}
+                      onEdit={() => handleResourceEdit(resource)}
+                      onDownload={() => void handleResourceDownload(resource)}
+                      onRename={() => requestResourceRename(resource)}
+                      onDelete={() => requestResourceDelete(resource)}
+                    />
+                  ) : null}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -492,25 +905,73 @@ export const AssetsPane = ({ onClose, repository, onOpenExecutionCenter }: Asset
 
       {/* Lightbox Viewer */}
       {lightboxIndex !== null && (
-        <Lightbox
-          index={lightboxIndex}
-          slides={slides}
-          open={lightboxIndex !== null}
-          close={() => setLightboxIndex(null)}
-          plugins={[Zoom, Thumbnails]}
-        />
+        <Suspense fallback={<DeferredToolLoading />}>
+          <AssetLightbox
+            index={lightboxIndex}
+            slides={slides}
+            open={lightboxIndex !== null}
+            close={() => setLightboxIndex(null)}
+          />
+        </Suspense>
       )}
       {pdfPreview ? (
-        <PdfViewer
-          key={pdfPreview.id}
-          url={pdfPreview.url}
-          label={pdfPreview.filename || pdfPreview.id}
-          filename={pdfPreview.filename || undefined}
-          byteSize={pdfPreview.byteSize}
-          fullscreen
-          onRequestClose={() => setPdfPreview(null)}
-          onPrevious={pdfResources.length > 1 ? showPreviousPdf : undefined}
-          onNext={pdfResources.length > 1 ? showNextPdf : undefined}
+        <Suspense fallback={<DeferredToolLoading />}>
+          <PdfViewer
+            key={pdfPreview.id}
+            url={pdfPreview.url}
+            label={pdfPreview.filename || pdfPreview.id}
+            filename={pdfPreview.filename || undefined}
+            byteSize={pdfPreview.byteSize}
+            fullscreen
+            onRequestClose={() => setPdfPreview(null)}
+            onPrevious={pdfResources.length > 1 ? showPreviousPdf : undefined}
+            onNext={pdfResources.length > 1 ? showNextPdf : undefined}
+          />
+        </Suspense>
+      ) : null}
+      {textEditorResource ? (
+        <Suspense fallback={<DeferredToolLoading />}>
+          <AssetTextEditor
+            key={textEditorResource.id}
+            resource={textEditorResource}
+            repository={repository}
+            initialMode={textEditorMode}
+            onClose={() => setTextEditorResource(null)}
+            onSaved={(resource) => {
+              setTextEditorResource((current) => current ? {
+                ...current,
+                ...resource,
+                memoTitle: current.memoTitle,
+                memoExcerpt: current.memoExcerpt,
+                memoDeleted: current.memoDeleted,
+              } : current);
+              queryClient.setQueryData<ResourceListResult>(["resources"], (current) => {
+                if (!current) return current;
+                const resources = current.resources.map((item) => item.id === resource.id
+                  ? {
+                    ...item,
+                    ...resource,
+                    memoTitle: item.memoTitle,
+                    memoExcerpt: item.memoExcerpt,
+                    memoDeleted: item.memoDeleted,
+                  }
+                  : item);
+                return { resources, summary: summarizeResources(resources) };
+              });
+              void queryClient.invalidateQueries({ queryKey: ["resources"] });
+            }}
+          />
+        </Suspense>
+      ) : null}
+      {renameTarget ? (
+        <AssetRenameDialog
+          resource={renameTarget}
+          filename={renameFilename}
+          pending={renameMutation.isPending}
+          error={renameMutation.error instanceof Error ? renameMutation.error.message : renameMutation.error ? t("assets.renameFailed") : null}
+          onFilenameChange={setRenameFilename}
+          onClose={closeRenameDialog}
+          onSubmit={handleRenameSubmit}
         />
       ) : null}
       {deleteTarget ? (
@@ -525,6 +986,27 @@ export const AssetsPane = ({ onClose, repository, onOpenExecutionCenter }: Asset
             setDeleteTarget(null);
           }}
           onConfirm={() => deleteMutation.mutate(deleteTarget.id)}
+        />
+      ) : null}
+      {batchDeleteConfirmOpen ? (
+        <AppConfirmDialog
+          title={t("assets.batchDeleteTitle", { count: selectedCount })}
+          description={t("assets.batchDeleteDescription", { count: selectedCount })}
+          confirmLabel={t("assets.deleteSelected")}
+          error={
+            batchDeleteMutation.data?.failed.length
+              ? t("assets.batchDeleteFailed", { failed: batchDeleteMutation.data.failed.length })
+              : batchDeleteMutation.error instanceof Error
+                ? batchDeleteMutation.error.message
+                : null
+          }
+          isWorking={batchDeleteMutation.isPending}
+          onCancel={() => {
+            if (batchDeleteMutation.isPending) return;
+            batchDeleteMutation.reset();
+            setBatchDeleteConfirmOpen(false);
+          }}
+          onConfirm={() => batchDeleteMutation.mutate([...selectedIds])}
         />
       ) : null}
     </div>

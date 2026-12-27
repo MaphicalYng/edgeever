@@ -6,13 +6,16 @@ import {
   AI_PROMPT_RESULT_MODES,
 } from "./ai-assistant";
 import type { AiPromptTemplate, MemoDetail, Notebook, Resource } from "./types";
+import type { TableDocument, TableRecord } from "./table";
 
 export const EDGEEVER_ZIP_FORMAT = "edgeever-zip";
 export const EDGEEVER_ZIP_FORMAT_VERSION = 2;
+export const EDGEEVER_TABLE_ZIP_FORMAT_VERSION = 3;
+export const BACKUP_TABLE_ROW_BATCH = 25;
 
 export type JsonBackupManifest = {
   format: typeof EDGEEVER_ZIP_FORMAT;
-  formatVersion: 1 | typeof EDGEEVER_ZIP_FORMAT_VERSION;
+  formatVersion: 1 | typeof EDGEEVER_ZIP_FORMAT_VERSION | typeof EDGEEVER_TABLE_ZIP_FORMAT_VERSION;
   schemaVersion: number;
   edgeeverVersion: string;
   buildId: string;
@@ -41,6 +44,35 @@ export type JsonBackupRevision = {
   contentHash: string;
   createdBy: string;
   createdAt: string;
+  sharedTableRevision?: number;
+};
+
+export type BackupTableRow = TableRecord & { position: number };
+export type BackupTableChangesPage = {
+  changes: { id: string; revision: number; position: number; deleted: boolean }[];
+  nextCursor: string | null;
+};
+export type BackupTablePage = {
+  header: TableDocument;
+  rowCount: number;
+  rows: BackupTableRow[];
+  nextCursor: string | null;
+};
+export type BackupVersion = { identity: string; backupRevision: string };
+export type BackupTableSnapshot = { revisionId: string | null; header: TableDocument; rowCount: number; propertyHistoryCount?: number; propertyHistoryPaths?: string[] };
+export type BackupMemoDetail = MemoDetail & { pageNotebookId?: string };
+export type BackupTableRestoreStart = { restoreId: string; memo: BackupMemoDetail; snapshots: number };
+export type BackupTableRestoreSnapshot = {
+  ordinal: number;
+  revision: JsonBackupRevision | null;
+  table: Omit<BackupTableSnapshot, "revisionId"> | null;
+};
+export type BackupState = BackupVersion & {
+  protocolVersion: number;
+  tableChunks?: boolean;
+  userId: string | null;
+  workspaceId: string;
+  counts: Required<JsonBackupManifest["counts"]>;
 };
 
 export type JsonBackupResource = Omit<Resource, "url"> & {
@@ -48,7 +80,7 @@ export type JsonBackupResource = Omit<Resource, "url"> & {
 };
 
 export type JsonBackupMemo = {
-  memo: MemoDetail;
+  memo: BackupMemoDetail;
   revisions: JsonBackupRevision[];
   resources: JsonBackupResource[];
 };
@@ -59,7 +91,7 @@ const DateTimeSchema = z.string().datetime();
 
 export const JsonBackupManifestSchema = z.object({
   format: z.literal(EDGEEVER_ZIP_FORMAT),
-  formatVersion: z.union([z.literal(1), z.literal(EDGEEVER_ZIP_FORMAT_VERSION)]),
+  formatVersion: z.union([z.literal(1), z.literal(EDGEEVER_ZIP_FORMAT_VERSION), z.literal(EDGEEVER_TABLE_ZIP_FORMAT_VERSION)]),
   schemaVersion: z.number().int().positive(),
   edgeeverVersion: z.string().trim().min(1),
   buildId: z.string().trim().min(1),
@@ -91,7 +123,7 @@ export const JsonBackupNotebookSchema = z.object({
   updatedAt: DateTimeSchema,
 });
 
-const JsonBackupRevisionSchema = z.object({
+export const JsonBackupRevisionSchema = z.object({
   id: z.string().trim().min(1),
   memoId: z.string().trim().min(1),
   revision: z.number().int().min(0),
@@ -103,9 +135,12 @@ const JsonBackupRevisionSchema = z.object({
   contentHash: z.string(),
   createdBy: z.string(),
   createdAt: DateTimeSchema,
+  sharedTableRevision: z.number().int().positive().optional(),
 });
 
-const MemoDetailSchema = z.object({
+export const BackupMemoDetailSchema = z.object({
+  pageNotebookId: z.string().min(1).max(80).optional(),
+  rowPage: z.object({ tableId: z.string().min(1), recordId: z.string().min(1).max(80) }).optional(),
   id: z.string().trim().min(1),
   notebookId: z.string().trim().min(1),
   title: z.string().nullable(),
@@ -125,10 +160,11 @@ const MemoDetailSchema = z.object({
   sourceMemoIds: z.array(z.string()),
   mergeSourceCount: z.number().int().min(0),
   mergedIntoMemoId: z.string().nullable(),
+  sharedTableRevision: z.number().int().positive().optional(),
 });
 
 export const JsonBackupMemoSchema = z.object({
-  memo: MemoDetailSchema,
+  memo: BackupMemoDetailSchema,
   revisions: z.array(JsonBackupRevisionSchema),
   resources: z.array(z.object({
     id: z.string().trim().min(1),
@@ -207,11 +243,24 @@ export const JsonBackupResourceMetadataSchema = JsonBackupMemoSchema.shape.resou
 export type DesktopBackupConfig = {
   enabled: boolean;
   interval: "daily" | "weekly" | "biweekly" | "monthly";
-  retention: 3 | 5 | 10 | 20;
+  retention: 1 | 3 | 5 | 10 | 20;
   directory: string;
   encrypted: boolean;
 };
 export type DesktopBackupError = { code: string; message?: string; status?: number };
+// Optional WebDAV copy of each completed local backup. The password stays in the main process.
+export type DesktopOffsiteConfig = { enabled: boolean; url: string; username: string; folder: string };
+export type DesktopOffsiteStatus = {
+  config: DesktopOffsiteConfig;
+  passwordSet: boolean;
+  secureStorageAvailable: boolean;
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  lastUploaded: { name: string; size: number; uploadedAt: string } | null;
+  error: DesktopBackupError | null;
+  warning: DesktopBackupError | null;
+  task: { name: string; sent: number; total: number } | null;
+};
 export type DesktopBackupStatus = {
   blocked: boolean;
   config: DesktopBackupConfig;
@@ -232,6 +281,8 @@ export type DesktopBackupStatus = {
   importWarning: DesktopBackupError | null;
   history: Array<{ name: string; directory: string; completedAt: string; size: number; encrypted: boolean }>;
   task: null | { kind: "export" | "import"; phase: "checking-source" | "exporting" | "decrypting" | "checking" | "ready" | "restoring"; completed: number; total: number; manifest?: JsonBackupManifest };
+  /** Older desktop builds omit it. */
+  offsite?: DesktopOffsiteStatus | null;
 };
 export type DesktopBackupSelection = { id: string; name: string; encrypted: boolean };
 export type DesktopBackupActions = {
@@ -246,4 +297,7 @@ export type DesktopBackupActions = {
   "delete-history": { input: { backupSetId: string; name: string }; output: DesktopBackupStatus };
   "prepare-import": { input: { backupSetId: string; id: string; password?: string }; output: DesktopBackupStatus };
   "confirm-import": { input: { backupSetId: string }; output: DesktopBackupStatus };
+  "offsite-save": { input: { backupSetId: string; config: DesktopOffsiteConfig; password?: string }; output: DesktopBackupStatus };
+  "offsite-test": { input: { backupSetId: string; config: DesktopOffsiteConfig; password?: string }; output: { ok: true } };
+  "offsite-upload": { input: { backupSetId: string }; output: DesktopBackupStatus };
 };

@@ -1,5 +1,6 @@
 import { EditorState } from "@tiptap/pm/state";
 import type { Editor } from "@tiptap/react";
+import type { EditorView } from "@tiptap/pm/view";
 import type { MemoDetail, MemoEditSession, TiptapDoc } from "@edgeever/shared";
 import { releaseHtmlMediaSources } from "@/lib/editor-media-release";
 import { isDesktopResourceRuntime } from "@/lib/desktop-resources";
@@ -47,6 +48,16 @@ export type AiInsertionTarget = {
 export const getNoteLinkFromEventTarget = (target: EventTarget | null) =>
   target instanceof Element
     ? target.closest<HTMLAnchorElement>('a.edgeever-note-link, a[href^="#memo="]')
+    : null;
+
+export const getNoteReferenceCardFromEventTarget = (target: EventTarget | null) =>
+  target instanceof Element
+    ? target.closest<HTMLElement>('p[data-note-card="true"]')
+    : null;
+
+export const getNoteReferenceCardActionFromEventTarget = (target: EventTarget | null) =>
+  target instanceof Element
+    ? target.closest<HTMLButtonElement>("button[data-note-card-action]")
     : null;
 
 /** Any navigable editor link (external or note). Attachment chips have their own menu. */
@@ -203,6 +214,25 @@ export const shouldInsertDroppedResourceFiles = ({
   dataTransfer: DataTransfer | null;
   isInternalNodeDrag: boolean;
 }) => !isInternalNodeDrag && getResourceFilesFromDataTransfer(dataTransfer).length > 0;
+
+/** Shared by the ProseMirror surface and its surrounding blank canvas. */
+export const handleResourceFileDrop = (
+  view: Pick<EditorView, "editable" | "dragging" | "posAtCoords" | "state">,
+  event: DragEvent,
+  insertFiles: (files: File[], position: number) => boolean,
+) => {
+  if (event.defaultPrevented || !view.editable || !shouldInsertDroppedResourceFiles({
+    dataTransfer: event.dataTransfer,
+    isInternalNodeDrag: Boolean(view.dragging),
+  })) return false;
+
+  // Never replace the current selection. Blank canvas below the document may
+  // have no ProseMirror coordinate, so append at the document boundary instead.
+  const position = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos
+    ?? view.state.doc.content.size;
+  event.preventDefault();
+  return insertFiles(getResourceFilesFromDataTransfer(event.dataTransfer), position);
+};
 
 export const syncStatusToSaveState = (status: "pending" | "syncing" | "conflict" | "error") => {
   if (status === "conflict") {

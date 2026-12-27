@@ -1,4 +1,4 @@
-import { DEFAULT_MEMO_TITLE, type MemoSummary, type Notebook } from "@edgeever/shared";
+import { DEFAULT_MEMO_TITLE, type MemoSummary, type Notebook } from "@edgeever/shared/mobile-native";
 import { resolveSupportedLocale } from "@edgeever/shared/i18n/locales";
 import type { MobileLocalePreference } from "../lib/preferences";
 
@@ -145,6 +145,9 @@ export const formatMemoPreviewDate = (value: string, localePreference: MobileLoc
     if (locale === "ja") return "昨日";
     if (locale === "pl") return "Wczoraj";
     if (locale === "ru") return "Вчера";
+    if (locale === "es") return "Ayer";
+    if (locale === "de") return "Gestern";
+    if (locale === "fr") return "Hier";
     if (locale === "en-US") return "Yesterday";
     return "昨天";
   }
@@ -173,6 +176,12 @@ export const sortMemoSummaries = (memos: MemoSummary[], sortMode: unknown) =>
     }
     if (sortMode === "created-desc") {
       return right.createdAt.localeCompare(left.createdAt);
+    }
+    if (sortMode === "created-asc") {
+      return left.createdAt.localeCompare(right.createdAt);
+    }
+    if (sortMode === "updated-asc") {
+      return left.updatedAt.localeCompare(right.updatedAt);
     }
     return right.updatedAt.localeCompare(left.updatedAt);
   });

@@ -9,16 +9,37 @@ pub(crate) fn is_inbox_notebook(id: &str, slug: Option<&str>) -> bool {
     slug == Some("inbox") || id == "nb_inbox" || id.ends_with("_inbox")
 }
 
+// Each sidecar database belongs to one instance and account.
+pub(crate) fn set_hidden_from_all_notes(
+    database: &Connection,
+    notebook_id: &str,
+    hidden: bool,
+) -> Result<(), String> {
+    let sql = if hidden {
+        "INSERT OR IGNORE INTO all_notes_hidden_notebooks(user_id, notebook_id) VALUES ('local', ?1)"
+    } else {
+        "DELETE FROM all_notes_hidden_notebooks WHERE user_id = 'local' AND notebook_id = ?1"
+    };
+    database
+        .execute(sql, [notebook_id])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 pub(crate) fn list_notebooks(database: &Connection) -> Result<Value, String> {
     let mut statement = database.prepare(
         "SELECT n.id, n.parent_id, n.name, n.slug, n.icon, n.color, n.color_target, n.is_bold, n.icon_inverted, n.row_inverted, n.text_color, n.sort_order, n.created_at, n.updated_at,
                 COUNT(CASE WHEN m.is_deleted = 0 THEN 1 END) AS memo_count,
-                MAX(CASE WHEN m.is_deleted = 0 THEN m.updated_at END) AS last_memo_updated_at
+                MAX(CASE WHEN m.is_deleted = 0 THEN m.updated_at END) AS last_memo_updated_at,
+                n.id IN (SELECT notebook_id FROM all_notes_hidden_notebooks WHERE user_id = 'local') AS hidden_from_all_notes,
+                n.id IN (SELECT entity_id FROM _edgeever_sidecar_outbox WHERE kind = 'notebook.create') AS pending_creation
            FROM notebooks n LEFT JOIN memos m ON m.notebook_id = n.id
           WHERE n.is_deleted = 0 GROUP BY n.id ORDER BY n.sort_order, n.name",
     ).map_err(|e| e.to_string())?;
     let rows = statement.query_map([], |row| Ok(json!({
         "id": row.get::<_, String>("id")?, "parentId": row.get::<_, Option<String>>("parent_id")?,
+        "pendingCreation": row.get::<_, bool>("pending_creation")?,
+        "hiddenFromAllNotes": row.get::<_, bool>("hidden_from_all_notes")?,
         "name": row.get::<_, String>("name")?, "slug": row.get::<_, Option<String>>("slug")?,
         "icon": row.get::<_, Option<String>>("icon")?, "color": row.get::<_, Option<String>>("color")?,
         "colorTarget": row.get::<_, String>("color_target")?,
@@ -42,12 +63,14 @@ fn notebook_value(
     let mut statement = database.prepare(
         "SELECT n.id, n.parent_id, n.name, n.slug, n.icon, n.color, n.color_target, n.is_bold, n.icon_inverted, n.row_inverted, n.text_color, n.sort_order, n.created_at, n.updated_at,
                 COUNT(CASE WHEN m.is_deleted = 0 THEN 1 END) AS memo_count,
-                MAX(CASE WHEN m.is_deleted = 0 THEN m.updated_at END) AS last_memo_updated_at
+                MAX(CASE WHEN m.is_deleted = 0 THEN m.updated_at END) AS last_memo_updated_at,
+                n.id IN (SELECT notebook_id FROM all_notes_hidden_notebooks WHERE user_id = 'local') AS hidden_from_all_notes
            FROM notebooks n LEFT JOIN memos m ON m.notebook_id = n.id
           WHERE n.id = ?1 AND (?2 OR n.is_deleted = 0) GROUP BY n.id",
     ).map_err(|e| e.to_string())?;
     statement.query_row(rusqlite::params![notebook_id, include_deleted as i64], |row| Ok(json!({
         "id": row.get::<_, String>("id")?, "parentId": row.get::<_, Option<String>>("parent_id")?,
+        "hiddenFromAllNotes": row.get::<_, bool>("hidden_from_all_notes")?,
         "name": row.get::<_, String>("name")?, "slug": row.get::<_, Option<String>>("slug")?,
         "icon": row.get::<_, Option<String>>("icon")?, "color": row.get::<_, Option<String>>("color")?,
         "colorTarget": row.get::<_, String>("color_target")?,
@@ -65,14 +88,18 @@ pub(crate) fn create_notebook(database: &Connection, params: &Value) -> Result<V
     let name = string_param(params, "name")?;
     let parent_id = params.get("parentId").and_then(Value::as_str);
     let id = now_id("nb_local");
-    database.execute("INSERT INTO notebooks (id, parent_id, name, slug, sort_order) VALUES (?1, ?2, ?3, ?4, ?5)", rusqlite::params![id, parent_id, name, name.to_lowercase().replace(' ', "-"), SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64]).map_err(|e| e.to_string())?;
-    let notebook = notebook_value(database, &id, true)?;
+    let transaction = database
+        .unchecked_transaction()
+        .map_err(|e| e.to_string())?;
+    transaction.execute("INSERT INTO notebooks (id, parent_id, name, slug, sort_order) VALUES (?1, ?2, ?3, ?4, ?5)", rusqlite::params![id, parent_id, name, name.to_lowercase().replace(' ', "-"), SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64]).map_err(|e| e.to_string())?;
+    let notebook = notebook_value(&transaction, &id, true)?;
     enqueue_change(
-        database,
+        &transaction,
         "notebook.create",
         &id,
         &json!({ "temporaryId": id, "name": name, "parentId": parent_id }),
     )?;
+    transaction.commit().map_err(|e| e.to_string())?;
     Ok(notebook)
 }
 
@@ -164,6 +191,12 @@ pub(crate) fn update_notebook(database: &Connection, params: &Value) -> Result<V
             .ok_or_else(|| "Invalid notebook inverted icon value".to_owned())?;
         database.execute("UPDATE notebooks SET row_inverted = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?2 AND is_deleted = 0", rusqlite::params![i64::from(inverted), notebook_id]).map_err(|e| e.to_string())?;
     }
+    if let Some(value) = params.get("hiddenFromAllNotes") {
+        let hidden = value
+            .as_bool()
+            .ok_or_else(|| "Invalid notebook visibility".to_owned())?;
+        set_hidden_from_all_notes(database, &notebook_id, hidden)?;
+    }
     let notebook = notebook_value(database, &notebook_id, true)?;
     enqueue_change(database, "notebook.update", &notebook_id, params)?;
     transaction.commit().map_err(|e| e.to_string())?;
@@ -208,9 +241,16 @@ fn active_notebook_tree(
         .map_err(|e| e.to_string())
 }
 
-pub(crate) fn delete_notebook(database: &Connection, params: &Value) -> Result<Value, String> {
+pub(crate) fn delete_notebook(
+    database: &Connection,
+    params: &Value,
+    include_notes: bool,
+) -> Result<Value, String> {
     let notebook_id = string_param(params, "notebookId")?;
-    let current_slug: Option<Option<String>> = database
+    let tx = database
+        .unchecked_transaction()
+        .map_err(|e| e.to_string())?;
+    let current_slug: Option<Option<String>> = tx
         .query_row(
             "SELECT slug FROM notebooks WHERE id = ?1",
             [&notebook_id],
@@ -225,18 +265,8 @@ pub(crate) fn delete_notebook(database: &Connection, params: &Value) -> Result<V
         return Err("inbox_not_deletable".to_owned());
     }
 
-    let tree = active_notebook_tree(database, &notebook_id)?;
+    let tree = active_notebook_tree(&tx, &notebook_id)?;
     if tree.is_empty() {
-        let exists: bool = database
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM notebooks WHERE id = ?1)",
-                [&notebook_id],
-                |row| row.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        if !exists {
-            return Err(format!("Notebook not found: {notebook_id}"));
-        }
         return Ok(json!({ "ok": true }));
     }
     if tree
@@ -246,48 +276,45 @@ pub(crate) fn delete_notebook(database: &Connection, params: &Value) -> Result<V
         return Err("inbox_not_deletable".to_owned());
     }
 
-    let memo_count: i64 = database
-        .query_row(
-            "WITH RECURSIVE tree(id) AS (
-               SELECT id FROM notebooks WHERE id = ?1
-               UNION ALL
-               SELECT n.id FROM notebooks n
-               INNER JOIN tree ON n.parent_id = tree.id
-               WHERE n.is_deleted = 0
-             )
-             SELECT COUNT(*) FROM memos
-             WHERE is_deleted = 0 AND notebook_id IN (
-               SELECT n.id FROM notebooks n INNER JOIN tree ON tree.id = n.id WHERE n.is_deleted = 0
-             )",
-            [&notebook_id],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-    if memo_count > 0 {
-        return Err("notebook_not_empty".to_owned());
-    }
-
     let ids: Vec<String> = tree.iter().map(|notebook| notebook.id.clone()).collect();
-    let tx = database
-        .unchecked_transaction()
-        .map_err(|e| e.to_string())?;
-    for id in &ids {
+    let ids_json = json!(ids).to_string();
+    if include_notes {
         tx.execute(
-            "UPDATE notebooks
-             SET is_deleted = 1,
-                 deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+            "UPDATE memos
+             SET is_deleted = 1, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
                  updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-             WHERE id = ?1 AND is_deleted = 0
-               AND slug <> 'inbox' AND id <> 'nb_inbox' AND id NOT GLOB '*_inbox'",
-            [id],
+             WHERE notebook_id IN (SELECT value FROM json_each(?1)) AND is_deleted = 0",
+            [&ids_json],
         )
         .map_err(|e| e.to_string())?;
+    } else {
+        let has_memos: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM memos
+             WHERE notebook_id IN (SELECT value FROM json_each(?1)) AND is_deleted = 0)",
+                [&ids_json],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if has_memos {
+            return Err("notebook_not_empty".to_owned());
+        }
     }
-    // Leaves are ordered before parents so an older server can delete one
-    // empty notebook at a time. A current server also accepts the root alone.
+    tx.execute(
+        "UPDATE notebooks
+         SET is_deleted = 1, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+         WHERE id IN (SELECT value FROM json_each(?1)) AND is_deleted = 0",
+        [&ids_json],
+    )
+    .map_err(|e| e.to_string())?;
     enqueue_change(
         &tx,
-        "notebook.delete",
+        if include_notes {
+            "notebook.trash"
+        } else {
+            "notebook.delete"
+        },
         &notebook_id,
         &json!({ "notebookId": notebook_id, "notebookIds": ids }),
     )?;
@@ -471,6 +498,16 @@ pub(crate) fn list_resources(database: &Connection, params: &Value) -> Result<Va
     Ok(json!({ "resources": resources.map_err(|e| e.to_string())?, "summary": stats }))
 }
 
+// Point lookup for cache validation; never scan the attachment catalog per opening.
+pub(crate) fn resource_integrity(database: &Connection, params: &Value) -> Result<Value, String> {
+    let id = string_param(params, "resourceId")?;
+    database.query_row(
+        "SELECT byte_size, sha256 FROM resources WHERE id = ?1 AND is_deleted = 0",
+        [&id],
+        |row| Ok(json!({ "byteSize": row.get::<_, i64>(0)?, "sha256": row.get::<_, Option<String>>(1)? })),
+    ).optional().map(|value| value.unwrap_or(Value::Null)).map_err(|e| e.to_string())
+}
+
 pub(crate) fn cache_resource(database: &Connection, params: &Value) -> Result<Value, String> {
     let resource = params
         .get("resource")
@@ -562,6 +599,49 @@ mod appearance_tests {
     use super::*;
 
     #[test]
+    fn pending_visibility_survives_notebook_id_remap_and_incoming_sync() {
+        let root = std::env::temp_dir().join(now_id("edgeever-visibility-test"));
+        let migrations = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+        let db = crate::database::open_database(&root, &migrations).unwrap();
+        let mut remote = create_notebook(&db, &json!({"name":"Journal"})).unwrap();
+        let id = remote["id"].clone();
+        assert_eq!(remote["hiddenFromAllNotes"], false);
+        update_notebook(&db, &json!({"notebookId":id,"hiddenFromAllNotes":true})).unwrap();
+        remote["id"] = json!("remote");
+        let sync = || {
+            crate::sync::apply_sync_changes(&db, &json!({"changes":[{
+            "entityType":"notebook","entityId":"remote","operation":"upsert","notebook":remote,
+        }]})).unwrap()
+        };
+        sync();
+        let ack = |kind: &str| {
+            let outbox_id: i64 = db
+                .query_row(
+                    "SELECT id FROM _edgeever_sidecar_outbox WHERE kind=?1",
+                    [kind],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            crate::sync::sync_outbox_ack(&db, &json!({"id":outbox_id, "remoteNotebook":remote}))
+                .unwrap();
+        };
+        ack("notebook.create");
+        sync();
+        assert_eq!(
+            notebook_value(&db, "remote", false).unwrap()["hiddenFromAllNotes"],
+            true
+        );
+        ack("notebook.update");
+        sync();
+        assert_eq!(
+            notebook_value(&db, "remote", false).unwrap()["hiddenFromAllNotes"],
+            false
+        );
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn appearance_survives_local_edits_and_sync_and_can_be_disabled() {
         let root = std::env::temp_dir().join(now_id("edgeever-bold-test"));
         let migrations = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
@@ -585,6 +665,7 @@ mod appearance_tests {
             })
             .unwrap();
         for invalid in [
+            json!({"hiddenFromAllNotes": "yes"}),
             json!({"rowInverted": "yes"}),
             json!({"color": "red"}),
             json!({"textColor": 5}),

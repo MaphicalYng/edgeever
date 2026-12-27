@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent, type Pointer
 import { mergeAttributes } from "@tiptap/core";
 import Image from "@tiptap/extension-image";
 import { NodeViewWrapper, ReactNodeViewRenderer, useEditorState, type NodeViewProps } from "@tiptap/react";
-import { AlignLeft, AlignCenter, AlignRight, Maximize2 } from "lucide-react";
+import { AlignLeft, AlignCenter, AlignRight, Maximize2, MoveHorizontal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { getImageReferrerPolicy, IMAGE_GALLERY_NODE_TYPE, imageAlignmentMargins, parseImageAlignment, type ImageAlignment } from "@edgeever/shared";
 import {
@@ -17,6 +17,8 @@ import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { isImageInGallery } from "./image-editing-context";
 import { createImageSelectionPlugin, imageSelectionKey } from "./image-selection";
+import { createImageDragPlugin } from "./image-drag";
+import { getImageUploadPreview, releaseImageUploadPreview } from "./image-upload-preview";
 
 export type ImageMenuRequestDetail = {
   element: HTMLElement;
@@ -67,6 +69,12 @@ const ResizableImageNodeView = ({
   const alt = typeof node.attrs.alt === "string" ? node.attrs.alt : "";
   const title = typeof node.attrs.title === "string" ? node.attrs.title : "";
   const src = typeof node.attrs.src === "string" ? node.attrs.src : "";
+  const [loadedSource, setLoadedSource] = useState<string | null>(null);
+  const uploadPreview = loadedSource === src ? undefined : getImageUploadPreview(editor, src);
+  const finishUploadPreview = useCallback(() => {
+    setLoadedSource(src);
+    releaseImageUploadPreview(editor, src);
+  }, [editor, src]);
 
   const getAdjacentImageGroup = useCallback(() => {
     const position = getPos();
@@ -288,12 +296,28 @@ const ResizableImageNodeView = ({
         else selectImage();
       }}
     >
+      {uploadPreview && (
+        <img
+          src={uploadPreview}
+          alt=""
+          aria-hidden="true"
+          data-upload-preview="true"
+          draggable={false}
+          onClick={(event) => { event.preventDefault(); selectImage(); }}
+          onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); requestImagePreview(); }}
+        />
+      )}
       <img
         ref={imageRef}
         src={src}
         alt={alt}
-        draggable={false}
+        draggable={editable}
+        data-drag-handle={editable ? "" : undefined}
         referrerPolicy={getImageReferrerPolicy(src)}
+        data-upload-loading={uploadPreview ? "true" : undefined}
+        style={uploadPreview ? { position: "absolute", inset: 0, width: "100%", height: "100%", opacity: 0 } : undefined}
+        onLoad={finishUploadPreview}
+        onError={finishUploadPreview}
         onClick={(event) => {
           // A positioned figure does not occupy the full block wrapper. Select
           // its node explicitly instead of relying on coordinate hit testing.
@@ -349,6 +373,19 @@ const ResizableImageNodeView = ({
                       <TooltipContent side="top">{t(`editor.imageAlignments.${value}`)}</TooltipContent>
                     </Tooltip>
                   ))}
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        className="edgeever-image-resize-handle"
+                        aria-label={t("editor.resizeImage")}
+                        onPointerDown={startResize}
+                      >
+                        <MoveHorizontal aria-hidden="true" className="h-4 w-4" />
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent side="top">{t("editor.resizeImage")}</TooltipContent>
+                  </Tooltip>
                 </div>
               </TooltipProvider>
               {canGroupAdjacentImages ? (
@@ -362,19 +399,6 @@ const ResizableImageNodeView = ({
                   <span>{t("editor.imageGallery.group")}</span>
                 </button>
               ) : null}
-              <TooltipProvider delayDuration={0} skipDelayDuration={0}>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      className="edgeever-image-resize-handle"
-                      aria-label={t("editor.resizeImage")}
-                      onPointerDown={startResize}
-                    />
-                  </TooltipTrigger>
-                  <TooltipContent side="top">{t("editor.resizeImage")}</TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
             </>)}
           </div>
           <div ref={actionsRef} className="edgeever-image-resource-actions" />
@@ -391,7 +415,7 @@ const ResizableImageNodeView = ({
 
 export const ResizableImage = Image.extend({
   addProseMirrorPlugins() {
-    return [...(this.parent?.() ?? []), createImageSelectionPlugin()];
+    return [...(this.parent?.() ?? []), createImageSelectionPlugin(), createImageDragPlugin()];
   },
   addPasteRules() {
     return [createMarkdownImagePasteRule(this.type)];

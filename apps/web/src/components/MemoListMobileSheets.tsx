@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
-import { CheckSquare, FileDown, Folder as NotebookIcon, KeyRound, LayoutList, List, Merge, Paperclip, Star, Tag, Trash2, X } from "lucide-react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Check, CheckSquare, ChevronLeft, ChevronRight, FileDown, Folder as NotebookIcon, LayoutList, List, Merge, Paperclip, Star, Tag, Trash2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,11 +18,14 @@ import {
   DrawerTitle,
 } from "@/components/ui/drawer";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Switch } from "@/components/ui/switch";
+import { ButtonTooltip } from "@/components/ui/button-tooltip";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { getMemoSortOptions, getNotebookMoveOptions } from "@/lib/app-helpers";
 import type { MemoListDensity, MemoSortMode } from "@/lib/app-helpers";
 import type { Notebook } from "@edgeever/shared";
+import type { MemoActionGroup, MemoActionItem } from "./memo-list/memo-action-groups";
 
 const CheckCircleCheck = ({ className }: { className?: string }) => (
   <svg className={cn("h-4 w-4 fill-current", className)} viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg">
@@ -36,31 +39,133 @@ const CheckCircleCheck = ({ className }: { className?: string }) => (
 
 const MobileListActionButton = ({
   disabled = false,
+  danger = false,
   icon,
+  indent,
   label,
+  trailing,
   onClick,
 }: {
   disabled?: boolean;
+  danger?: boolean;
   icon: ReactNode;
+  indent?: number;
   label: string;
+  trailing?: ReactNode;
   onClick: () => void;
 }) => (
   <button
-    className="flex h-11 w-full items-center gap-3 rounded-md px-3 text-left text-sm font-medium text-slate-800 transition hover:bg-slate-50 disabled:opacity-40"
+    className={cn(
+      "flex h-11 w-full items-center gap-3 rounded-md px-3 text-left text-sm font-medium transition hover:bg-slate-50 disabled:opacity-40",
+      danger ? "text-rose-700 hover:bg-rose-50" : "text-slate-800",
+    )}
     type="button"
     disabled={disabled}
+    style={indent ? { paddingLeft: `${12 + indent * 14}px` } : undefined}
     onClick={onClick}
   >
-    <span className="text-slate-500">{icon}</span>
+    <span className={danger ? "text-rose-600" : "text-slate-500"}>{icon}</span>
     <span className="min-w-0 flex-1 truncate">{label}</span>
+    {trailing ? <span className="shrink-0 text-slate-500">{trailing}</span> : null}
   </button>
 );
+
+export const MobileMemoActionsSheet = ({
+  title,
+  groups,
+  onClose,
+  onShare,
+}: {
+  title: string;
+  groups: MemoActionGroup[];
+  onClose: () => void;
+  onShare: () => void;
+}) => {
+  const { t } = useTranslation();
+  const [submenu, setSubmenu] = useState<MemoActionItem | null>(null);
+
+  return (
+    <Drawer open={true} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DrawerContent className="bottom-[calc(5.25rem+env(safe-area-inset-bottom))] max-h-[calc(100dvh_-_6.75rem_-_env(safe-area-inset-bottom))] overflow-hidden rounded-mobile-sheet lg:hidden">
+        <header className="flex h-12 items-center justify-between border-b border-slate-200 px-4">
+          <DrawerHeader className="min-w-0 p-0">
+            <DrawerTitle className="truncate">{submenu?.submenu?.title ?? t("memoCard.moreActions")}</DrawerTitle>
+            <DrawerDescription className="truncate">{title}</DrawerDescription>
+          </DrawerHeader>
+          <ButtonTooltip title={t("common.close")}>
+            <Button size="icon" variant="ghost" aria-label={t("common.close")} onClick={onClose}>
+              <X className="h-4 w-4" />
+            </Button>
+          </ButtonTooltip>
+        </header>
+        <div className="max-h-[calc(100dvh_-_10.25rem_-_env(safe-area-inset-bottom))] overflow-y-auto p-2">
+          {submenu?.submenu ? (
+            <>
+              <MobileListActionButton
+                icon={<ChevronLeft className="h-4 w-4" />}
+                label={t("common.back")}
+                onClick={() => setSubmenu(null)}
+              />
+              <div className="my-2 h-px bg-slate-100" />
+              {submenu.submenu.items.map((item) => (
+                <MobileListActionButton
+                  key={item.id}
+                  disabled={item.disabled}
+                  icon={item.icon ?? <NotebookIcon className="h-4 w-4" />}
+                  indent={item.depth}
+                  label={item.label}
+                  trailing={item.selected ? <Check className="h-4 w-4 text-slate-950" /> : null}
+                  onClick={() => {
+                    item.onSelect();
+                    onClose();
+                  }}
+                />
+              ))}
+            </>
+          ) : (
+            groups.map((group, index) => (
+              <Fragment key={group.id}>
+                {index > 0 ? <div className="my-2 h-px bg-slate-100" /> : null}
+                {group.items.map((item) => (
+                  <Fragment key={item.id}>
+                    <MobileListActionButton
+                      disabled={item.disabled}
+                      danger={item.danger}
+                      icon={item.icon}
+                      label={item.label}
+                      trailing={item.submenu ? <ChevronRight className="h-4 w-4" /> : null}
+                      onClick={() => {
+                        if (item.submenu) {
+                          setSubmenu(item);
+                          return;
+                        }
+                        if (item.id === "share") {
+                          onClose();
+                          onShare();
+                          return;
+                        }
+                        item.onSelect?.();
+                        onClose();
+                      }}
+                    />
+                  </Fragment>
+                ))}
+              </Fragment>
+            ))
+          )}
+        </div>
+      </DrawerContent>
+    </Drawer>
+  );
+};
 
 export const MobileListActionsSheet = ({
   canSelectMemos,
   isSelectionMode,
   listDescription,
   listDensity,
+  showCompactDescription,
+  onCompactDescriptionChange,
   listTitle,
   sortMode,
   view,
@@ -68,7 +173,6 @@ export const MobileListActionsSheet = ({
   onEnterSelectionMode,
   onEmptyTrash,
   onOpenAssets,
-  onOpenSettings,
   onOpenTags,
   onOpenTrash,
   onListDensityChange,
@@ -78,6 +182,8 @@ export const MobileListActionsSheet = ({
   isSelectionMode: boolean;
   listDescription: string;
   listDensity: MemoListDensity;
+  showCompactDescription: boolean;
+  onCompactDescriptionChange: (show: boolean) => void;
   listTitle: string;
   sortMode: MemoSortMode;
   view: string;
@@ -85,7 +191,6 @@ export const MobileListActionsSheet = ({
   onEnterSelectionMode: () => void;
   onEmptyTrash: () => void;
   onOpenAssets: () => void;
-  onOpenSettings: () => void;
   onOpenTags: () => void;
   onOpenTrash: () => void;
   onListDensityChange: (value: MemoListDensity) => void;
@@ -153,6 +258,12 @@ export const MobileListActionsSheet = ({
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
+          {listDensity === "compact" && (
+            <label className="flex h-11 cursor-pointer items-center justify-between gap-3 px-3 text-sm font-medium text-slate-800">
+              {t("memoList.showDescription")}
+              <Switch checked={showCompactDescription} onCheckedChange={onCompactDescriptionChange} />
+            </label>
+          )}
 
           <div className="my-2 h-px bg-slate-100" />
           <div className="px-3 py-2 text-xs font-semibold text-slate-400">{t("mobileSheets.sortMode")}</div>
@@ -180,7 +291,6 @@ export const MobileListActionsSheet = ({
           ) : (
             <MobileListActionButton icon={<Trash2 className="h-4 w-4" />} label={t("mobileSheets.trash")} onClick={onOpenTrash} />
           )}
-          <MobileListActionButton icon={<KeyRound className="h-4 w-4" />} label="MCP Token" onClick={onOpenSettings} />
         </div>
       </DrawerContent>
     </Drawer>

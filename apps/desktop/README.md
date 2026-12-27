@@ -23,7 +23,7 @@ The sidecar can be overridden for development with
 ## App icon (macOS Dock)
 
 Dock tiles need a complete multi-resolution `.icns` (including 1024px). Do not
-point electron-builder at a lone 512 PWA PNG — that produces a thin icon pack
+point electron-builder at a single 512px PNG — that produces a thin icon pack
 and macOS can show a blank Dock placeholder forever after installs.
 
 Regenerate committed icon assets after changing the brand mark:
@@ -32,8 +32,10 @@ Regenerate committed icon assets after changing the brand mark:
 bun run prepare:desktop:icons
 ```
 
-This writes `apps/desktop/assets/icon.icns` (full ICNS), `icon.png` (1024
-master), and the macOS menu-bar template icons from the brand mark.
+This writes `apps/desktop/assets/icon.icns` (full ICNS) and `icon.png` (1024
+macOS-padded master), `icon-desktop.png` (1024 tighter-framed Windows/Linux
+master), `tray.png` (Windows/Linux full-frame tray icon), and the macOS
+menu-bar template icons from the brand mark.
 Packaging validation rejects incomplete ICNS types. Runtime also calls
 `app.dock.setIcon` as a Launch Services / Dock cache fallback.
 
