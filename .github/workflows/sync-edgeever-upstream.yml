@@ -80,7 +80,7 @@ jobs:
               release_json="$(gh api "repos/${UPSTREAM_REPOSITORY}/releases/latest")"
               target_ref="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])' <<<"${release_json}")"
               published_at="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["published_at"])' <<<"${release_json}")"
-              target_epoch="$(python3 -c 'from datetime import datetime,sys; print(int(datetime.fromisoformat(sys.argv[1].replace("Z","+00:00")).timestamp()))' "${published_at}")"
+              target_epoch="$(python3 -c 'import sys; from datetime import datetime; print(int(datetime.fromisoformat(sys.argv[1].replace("Z","+00:00")).timestamp()))' "${published_at}")"
               target_time_label="release published at ${published_at}"
               ;;
             edge)
